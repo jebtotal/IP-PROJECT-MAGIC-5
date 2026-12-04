@@ -754,7 +754,7 @@ def rights_to_permissions(catalog, assignments):
         if right["right_code"] not in granted:
             continue
         if right.get("resource_code") in {
-            report["resource"] for report in REPORTS.values()
+            report["resource_code"] for report in REPORTS
         }:
             continue
         module = module_names.get(right["module_code"])
@@ -773,7 +773,7 @@ def permissions_to_rights(catalog, permissions):
     selected = []
     for right in catalog:
         if right.get("resource_code") in {
-            report["resource"] for report in REPORTS.values()
+            report["resource_code"] for report in REPORTS
         }:
             continue
         module = {
