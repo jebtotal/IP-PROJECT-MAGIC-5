@@ -1,7 +1,8 @@
 
 import base64
-import json
+import hashlib
 import hmac
+import json
 import os
 import secrets
 import smtplib
@@ -10,6 +11,7 @@ from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email.message import EmailMessage
+from urllib.parse import urlencode
 
 import httpx
 from dotenv import load_dotenv
@@ -3612,6 +3614,109 @@ def login():
     if get_authenticated_client() is not None:
         return redirect(url_for("index"))
     return render_template("login.html")
+
+
+@app.get("/auth/google")
+def google_login():
+    code_verifier = secrets.token_urlsafe(64)
+    code_challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(code_verifier.encode("ascii")).digest()
+    ).rstrip(b"=").decode("ascii")
+    session["google_oauth_code_verifier"] = code_verifier
+
+    oauth_params = urlencode(
+        {
+            "provider": "google",
+            "redirect_to": url_for("google_callback", _external=True),
+            "code_challenge": code_challenge,
+            "code_challenge_method": "s256",
+        }
+    )
+    authorization_url = f"{url.rstrip('/')}/auth/v1/authorize?{oauth_params}"
+    return redirect(authorization_url)
+
+
+@app.get("/auth/google/callback")
+def google_callback():
+    code_verifier = session.pop("google_oauth_code_verifier", None)
+    if request.args.get("error"):
+        return render_template(
+            "login.html", oauth_error="Google sign-in was cancelled or not completed."
+        ), 400
+    auth_code = request.args.get("code")
+    if not auth_code or not isinstance(code_verifier, str):
+        return render_template(
+            "login.html", oauth_error="Google sign-in could not be verified. Please try again."
+        ), 400
+
+    client = get_supabase_client()
+    try:
+        response = client.auth.exchange_code_for_session(
+            {"auth_code": auth_code, "code_verifier": code_verifier}
+        )
+    except AuthRetryableError:
+        app.logger.exception("Supabase Google sign-in service is temporarily unavailable")
+        return render_template(
+            "login.html", oauth_error="Google sign-in is unavailable. Please try again later."
+        ), 502
+    except AuthError:
+        return render_template(
+            "login.html", oauth_error="Google sign-in could not be completed. Please try again."
+        ), 401
+    except httpx.HTTPError:
+        app.logger.exception("Supabase Google sign-in request failed")
+        return render_template(
+            "login.html", oauth_error="Google sign-in is unavailable. Please try again later."
+        ), 502
+
+    if response.session is None or response.user is None:
+        return render_template(
+            "login.html", oauth_error="Google sign-in could not be completed. Please try again."
+        ), 401
+
+    try:
+        client.postgrest.auth(response.session.access_token)
+        profile = get_current_profile(client, response.user.id)
+        if profile is None:
+            return render_template(
+                "login.html", oauth_error="Your account profile is unavailable."
+            ), 403
+        if (
+            profile["status"] in {"blocked", "rejected"}
+            or profile.get("blocked") is True
+            or profile.get("is_deleted") is True
+        ):
+            return render_template(
+                "login.html", oauth_error="This account is blocked. Contact an administrator."
+            ), 403
+        if profile["status"] == "pending":
+            return render_template(
+                "login.html",
+                oauth_error="Your account is pending administrator approval.",
+            ), 403
+    except AuthRetryableError:
+        app.logger.exception("Supabase Google sign-in service is temporarily unavailable")
+        return render_template(
+            "login.html", oauth_error="Google sign-in is unavailable. Please try again later."
+        ), 502
+    except APIError:
+        app.logger.exception("Google sign-in profile could not be loaded")
+        return render_template(
+            "login.html", oauth_error="Account profile could not be loaded. Please try again later."
+        ), 503
+    except (AuthError, httpx.HTTPError):
+        app.logger.exception("Authenticated Google sign-in session could not be established")
+        return render_template(
+            "login.html", oauth_error="Google sign-in could not be verified. Please try again later."
+        ), 502
+
+    session.clear()
+    session["access_token"] = response.session.access_token
+    session["refresh_token"] = response.session.refresh_token
+    session["access_token_expires_at"] = response.session.expires_at
+    session["user_id"] = response.user.id
+    session["must_set_password"] = must_set_password(response.user)
+    return redirect(url_for("set_password" if session["must_set_password"] else "index"))
 
 
 @app.get("/forgot-password")

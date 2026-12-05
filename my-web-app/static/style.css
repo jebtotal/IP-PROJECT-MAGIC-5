@@ -440,6 +440,12 @@ a { color: inherit; }
 .form-message.success { border-color: rgba(16, 185, 129, 0.25); background: rgba(16, 185, 129, 0.08); color: #047857; }
 .dark .form-message.success { color: #6ee7b7; }
 .auth-submit { width: 100%; min-height: 3rem; margin-top: 0.25rem; }
+.auth-divider { display: flex; align-items: center; gap: 0.9rem; margin: 1.15rem 0 0.9rem; color: var(--text-muted); font-size: 0.68rem; font-weight: 800; text-transform: uppercase; }
+.auth-divider::before,.auth-divider::after { height: 1px; flex: 1; background: var(--border-color); content: ""; }
+.auth-google { border-color: #dadce0; background: #fff; color: #3c4043; font-size: 0.82rem; letter-spacing: 0; text-decoration: none; }
+.auth-google:hover,.auth-google:focus-visible { border-color: #c6c9cc; background: #f8f9fa; color: #202124; }
+.auth-google:focus-visible { outline: 3px solid rgba(16, 185, 129, 0.35); outline-offset: 2px; }
+.auth-google .fa-google { color: #4285f4; font-size: 1rem; }
 .auth-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.75rem; margin-top: 1.25rem; }
 .auth-links a { color: var(--text-muted); font-size: 0.75rem; text-decoration: none; }
 .auth-links a:hover { color: #10b981; }
