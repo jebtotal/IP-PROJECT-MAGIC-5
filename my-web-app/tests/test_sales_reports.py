@@ -251,13 +251,7 @@ class SalesReportsTests(unittest.TestCase):
         permissions = app.empty_permissions()
         permissions["Sales"]["view"] = True
         permissions["Reports"]["view"] = True
-        client = SimpleNamespace(
-            auth=SimpleNamespace(
-                get_user=lambda: SimpleNamespace(
-                    user=SimpleNamespace(user_metadata={})
-                )
-            )
-        )
+        client = SimpleNamespace()
         sales_actions = {
             "view": True, "create": True, "edit": True, "delete": True,
         }
@@ -270,7 +264,6 @@ class SalesReportsTests(unittest.TestCase):
             patch.object(app, "get_authenticated_client", return_value=client),
             patch.object(app, "get_current_profile", return_value=profile),
             patch.object(app, "profile_is_active", return_value=True),
-            patch.object(app, "must_set_password", return_value=False),
             patch.object(app, "get_permissions_for_user", return_value=permissions),
             patch.object(
                 app, "get_sales_actions",
@@ -292,6 +285,21 @@ class SalesReportsTests(unittest.TestCase):
         self.assertNotIn(b"Top Customers", reports_response.data)
         self.assertEqual(report_response.status_code, 200)
         self.assertIn(b"Run Report", report_response.data)
+
+    def test_report_page_redirects_users_who_must_set_a_password(self):
+        test_client = app.app.test_client()
+        with test_client.session_transaction() as browser_session:
+            browser_session["must_set_password"] = True
+
+        with (
+            patch.object(app, "get_authenticated_client", return_value=SimpleNamespace()),
+            patch.object(app, "get_current_profile", return_value={"status": "approved"}),
+            patch.object(app, "profile_is_active", return_value=True),
+        ):
+            response = test_client.get("/reports/top-sales")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/set-password")
 
 
 if __name__ == "__main__":

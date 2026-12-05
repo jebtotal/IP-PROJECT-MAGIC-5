@@ -5384,7 +5384,7 @@ def report_workspace(report_slug):
     if not profile_is_active(profile):
         session.clear()
         return redirect(url_for("login"))
-    if must_set_password(client.auth.get_user().user):
+    if session.get("must_set_password") is True:
         return redirect(url_for("set_password"))
     try:
         permissions = get_permissions_for_user(client, profile)
