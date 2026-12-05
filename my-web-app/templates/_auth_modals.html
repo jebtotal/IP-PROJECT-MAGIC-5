@@ -31,6 +31,11 @@
       <button type="submit" class="btn btn-primary auth-submit">SIGN IN</button>
       <p class="form-message" data-form-message role="alert" aria-live="polite"></p>
     </form>
+    <div class="auth-divider" aria-hidden="true"><span>or</span></div>
+    <a class="btn auth-google auth-submit" href="{{ url_for('google_login') }}">
+      <i class="fa-brands fa-google" aria-hidden="true"></i>
+      Continue with Google
+    </a>
     <div class="auth-links">
       <a href="{{ url_for('forgot_password') }}" data-auth-modal="forgot">Forgot your password?</a>
       <a href="{{ url_for('register') }}" data-auth-modal="register">Create an account</a>

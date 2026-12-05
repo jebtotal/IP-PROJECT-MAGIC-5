@@ -9,8 +9,8 @@ It is a course project under active development, not a production-hardened ERP.
 
 ## Features
 
-- **Authentication:** registration, login, account approval, first-login
-  password setup, and password recovery.
+- **Authentication:** Google or password login, registration, account
+  approval, first-login password setup, and password recovery.
 - **Customers:** customer records with payment terms, search, soft deletion,
   and administrator restore.
 - **Products:** product records and effective-dated price history; the
@@ -92,6 +92,22 @@ The app connects to the configured Supabase project. It does not apply schema
 migrations automatically. Before using database-backed features, confirm that
 the database has the required tables, views, triggers, grants, and row-level
 security policies.
+
+### Enable Google sign-in
+
+In Supabase Authentication provider settings, enable Google and add the Google
+OAuth client ID and secret. In Google Cloud, set the authorized redirect URI to
+the Supabase Auth callback shown for your project (usually
+`https://<project-ref>.supabase.co/auth/v1/callback`). Add the app callback to
+the Supabase Auth redirect URL allow list:
+
+- Local development: `http://127.0.0.1:5000/auth/google/callback`
+- If you open the app as `localhost`: `http://localhost:5000/auth/google/callback`
+- Deployed app: `https://<your-app-host>/auth/google/callback`
+
+The app uses PKCE for the sign-in exchange. New Google accounts are created
+with the same pending approval status as password registrations; an
+administrator must approve them before they can access the ERP.
 
 Sales totals and balances rely on the existing sales-balance views migration;
 effective-dated pricing relies on the existing price-as-of migration. Database
