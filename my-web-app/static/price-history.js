@@ -98,7 +98,20 @@ function updateCounts(counts) {
   }
 }
 
+// Shows a loading row while the table is still empty (first load), so
+// the list never looks blank during a slow request.
 async function loadPrices() {
+  const finishLoading = pricesBody.children.length
+    ? () => {}
+    : window.showTableLoading?.(pricesBody, "Loading price history…") || (() => {});
+  try {
+    await fetchPrices();
+  } finally {
+    finishLoading();
+  }
+}
+
+async function fetchPrices() {
   pricesMessage.textContent = "";
   const params = new URLSearchParams({
     status: config.isAdmin ? currentStatus : "active",

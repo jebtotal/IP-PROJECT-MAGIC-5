@@ -70,7 +70,7 @@ function button(container, label, handler, danger = false) {
 function money(value) {
   const number = Number(value);
   return Number.isFinite(number)
-    ? `$${number.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
+    ? new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"}).format(number)
     : "—";
 }
 
@@ -154,12 +154,15 @@ function renderSales(records) {
   }
 }
 
-async function loadSales() {
+async function loadSales({showLoading = false} = {}) {
   salesMessage.textContent = "";
   const params = new URLSearchParams({
     status: config.isAdmin ? currentStatus : "active",
     search: saleSearch.value.trim(),
   });
+  const finishLoading = showLoading || !salesBody.children.length
+    ? window.showTableLoading(salesBody, "Loading sales…")
+    : () => {};
   try {
     const result = await request(`/api/sales?${params}`);
     currentActions = result.actions;
@@ -169,6 +172,8 @@ async function loadSales() {
   } catch (error) {
     salesMessage.textContent = error instanceof Error ? error.message : "Sales could not be loaded.";
     salesBody.replaceChildren();
+  } finally {
+    finishLoading();
   }
 }
 
@@ -234,7 +239,13 @@ async function openSale(record) {
   detailsPanel.hidden = false;
   document.querySelector("#sale-detail-title").textContent = `Transaction ${record.transNo}`;
   document.querySelector("#sale-detail-subtitle").textContent = `${record.salesDate || ""} · ${record.customerName || record.custNo || ""}`;
-  document.querySelector("#details-message").textContent = "Loading sale details...";
+  document.querySelector("#details-message").textContent = "";
+  // Clear the previous sale's figures so they are never shown for this one.
+  for (const id of ["#sale-total", "#sale-paid", "#sale-balance", "#sale-payment-status"]) {
+    document.querySelector(id).textContent = "—";
+  }
+  const finishDetails = window.showTableLoading(document.querySelector("#details-body"), "Loading sale details…");
+  const finishPayments = window.showTableLoading(document.querySelector("#payments-body"), "Loading payments…");
   try {
     const status = record.isDeleted ? "?status=inactive" : "";
     const result = await request(`/api/sales/${encodeURIComponent(record.transNo)}${status}`);
@@ -254,6 +265,9 @@ async function openSale(record) {
     document.querySelector("#details-message").textContent = result.lines.length ? "" : "No sale details have been added.";
   } catch (error) {
     document.querySelector("#details-message").textContent = error instanceof Error ? error.message : "Sale details could not be loaded.";
+  } finally {
+    finishDetails();
+    finishPayments();
   }
 }
 
@@ -463,7 +477,7 @@ salesTabs?.addEventListener("click", (event) => {
     item.classList.toggle("is-active", active);
     item.setAttribute("aria-selected", String(active));
   });
-  loadSales();
+  loadSales({showLoading: true});
 });
 
 Promise.all([

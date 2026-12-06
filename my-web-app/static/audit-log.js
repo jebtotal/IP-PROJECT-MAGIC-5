@@ -8,7 +8,20 @@ const pageSize = 50;
 let currentPage = 1;
 let searchTimer;
 
+// Shows a loading row while the table is still empty (first load), so
+// the list never looks blank during a slow request.
 async function loadAuditLog() {
+  const finishLoading = auditBody.children.length
+    ? () => {}
+    : window.showTableLoading?.(auditBody, "Loading audit log…") || (() => {});
+  try {
+    await fetchAuditLog();
+  } finally {
+    finishLoading();
+  }
+}
+
+async function fetchAuditLog() {
   auditMessage.textContent = "";
   const params = new URLSearchParams({
     search: searchInput.value.trim(),

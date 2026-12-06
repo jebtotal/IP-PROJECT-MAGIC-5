@@ -8,6 +8,7 @@ import secrets
 import smtplib
 import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email.message import EmailMessage
@@ -15,7 +16,10 @@ from urllib.parse import urlencode
 
 import httpx
 from dotenv import load_dotenv
-from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
+from flask import (
+    Flask, abort, g, has_app_context, jsonify, redirect, render_template, request,
+    session, url_for,
+)
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from postgrest.exceptions import APIError
 from supabase import create_client
@@ -496,6 +500,71 @@ def get_admin_client():
     return create_client(url, service_role_key)
 
 
+# Each Supabase query is a network round trip (about 300 ms), so a page that
+# runs several independent queries one after another is slow. run_parallel
+# sends them at the same time and returns their results in order; the first
+# exception raised by any call is re-raised, so callers keep their existing
+# error handling. The calls run on worker threads: they must only use the
+# Supabase clients passed in, never Flask's request, session or g.
+_QUERY_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="supabase-query")
+
+
+def run_parallel(*calls):
+    futures = [_QUERY_POOL.submit(call) for call in calls]
+    return [future.result() for future in futures]
+
+
+def query_rows(query):
+    """Return a callable that executes a Supabase query and returns its rows."""
+    return lambda: query.execute().data or []
+
+
+def _request_cache():
+    """A dict that lives for the current request only (empty outside one)."""
+    if not has_app_context():
+        return {}
+    if not hasattr(g, "_supabase_cache"):
+        g._supabase_cache = {}
+    return g._supabase_cache
+
+
+def user_right_assignments(client, user_id):
+    """The user's active right assignments, read once per request.
+
+    Returns the rows, or None when the user_permission table does not exist.
+    """
+    cache = _request_cache()
+    cache_key = ("user_permission", user_id)
+    if cache_key not in cache:
+        try:
+            cache[cache_key] = (
+                client.table("user_permission")
+                .select("right_code")
+                .eq("user_id", user_id)
+                .eq("is_deleted", False)
+                .execute()
+                .data or []
+            )
+        except APIError as error:
+            if error.code not in {"PGRST205", "42P01"}:
+                raise
+            cache[cache_key] = None
+    return cache[cache_key]
+
+
+def right_catalog_rows(client):
+    """The rights catalog, read once per request."""
+    cache = _request_cache()
+    if "right_catalog" not in cache:
+        cache["right_catalog"] = (
+            client.table("right_catalog")
+            .select("right_code, module_code, resource_code, action")
+            .execute()
+            .data or []
+        )
+    return cache["right_catalog"]
+
+
 @app.context_processor
 def inject_csrf_token():
     if "csrf_token" not in session:
@@ -757,23 +826,20 @@ def get_permissions_for_user(client, profile):
             module: {action: True for action in RIGHTS_ACTIONS}
             for module in RIGHTS_MODULES
         }
-    try:
-        normalized = (
-            client.table("user_permission")
-            .select("right_code")
-            .eq("user_id", profile["id"])
-            .eq("is_deleted", False)
-            .execute()
-        )
-    except APIError as error:
-        if error.code not in {"PGRST205", "42P01"}:
-            raise
-    else:
-        if normalized is not None and normalized.data:
-            catalog = client.table("right_catalog").select(
-                "right_code, module_code, action"
-            ).execute()
-            return rights_to_permissions(catalog.data, normalized.data)
+    assignments = user_right_assignments(client, profile["id"])
+    if assignments:
+        # resource_code is left out on purpose: that is what this lookup has
+        # always passed to rights_to_permissions, so module access stays the
+        # same (a report-only right still counts as Reports view here).
+        catalog = [
+            {
+                "right_code": row["right_code"],
+                "module_code": row["module_code"],
+                "action": row["action"],
+            }
+            for row in right_catalog_rows(client)
+        ]
+        return rights_to_permissions(catalog, assignments)
 
     response = (
         client.table("user_permissions")
@@ -899,26 +965,39 @@ def get_dashboard_stats(client, permissions):
         "revenue": Decimal("0"),
     }
 
-    if has_permission(permissions, "Customer", "view"):
-        try:
-            customers = client.table("customer_active").select("custno").execute().data or []
-            stats["customers"] = len(customers)
-        except (APIError, httpx.HTTPError, KeyError, TypeError):
-            app.logger.exception("Customer dashboard statistics could not be loaded")
+    def guarded(label, query):
+        # Each card loads on its own: a failure is logged and leaves that
+        # card at 0 instead of breaking the dashboard.
+        def load():
+            try:
+                return query.execute().data or []
+            except (APIError, httpx.HTTPError, KeyError, TypeError):
+                app.logger.exception("%s dashboard statistics could not be loaded", label)
+                return None
+        return load
 
-    if has_permission(permissions, "Product", "view"):
-        try:
-            products = client.table("product_active").select("prodcode").execute().data or []
-            stats["products"] = len(products)
-        except (APIError, httpx.HTTPError, KeyError, TypeError):
-            app.logger.exception("Product dashboard statistics could not be loaded")
+    show_customers = has_permission(permissions, "Customer", "view")
+    show_products = has_permission(permissions, "Product", "view")
+    show_sales = has_permission(permissions, "Sales", "view")
+    customers, products, sales, balances = run_parallel(
+        guarded("Customer", client.table("customer_active").select("custno"))
+        if show_customers else (lambda: None),
+        guarded("Product", client.table("product_active").select("prodcode"))
+        if show_products else (lambda: None),
+        guarded("Sales", client.table("sales_active").select("transno,salesdate"))
+        if show_sales else (lambda: None),
+        guarded(
+            "Sales",
+            client.table("v_sale_payment_balance").select("transno,total_amount,status"),
+        ) if show_sales else (lambda: None),
+    )
+    if customers is not None:
+        stats["customers"] = len(customers)
+    if products is not None:
+        stats["products"] = len(products)
 
-    if has_permission(permissions, "Sales", "view"):
+    if sales is not None and balances is not None:
         try:
-            sales = client.table("sales_active").select("transno,salesdate").execute().data or []
-            balances = client.table("v_sale_payment_balance").select(
-                "transno,total_amount,status"
-            ).execute().data or []
             balance_map = {
                 row["transno"]: row
                 for row in balances
@@ -1668,36 +1747,18 @@ def get_record_actions(client, profile, config, permissions):
             for action in RIGHTS_ACTIONS
         }
 
-    try:
-        assignments = (
-            client.table("user_permission")
-            .select("right_code")
-            .eq("user_id", profile["id"])
-            .eq("is_deleted", False)
-            .execute()
-        )
-    except APIError as error:
-        if error.code not in {"PGRST205", "42P01"}:
-            raise
-        assignments = None
-
-    if assignments is None or not assignments.data:
+    assignments = user_right_assignments(client, profile["id"])
+    if not assignments:
         return {
             action: has_permission(permissions, config["permission"], action)
             for action in RIGHTS_ACTIONS
         }
 
-    right_codes = [row["right_code"] for row in assignments.data]
-    catalog = (
-        client.table("right_catalog")
-        .select("right_code, resource_code, action")
-        .eq("module_code", rights_module)
-        .in_("right_code", right_codes)
-        .execute()
-    )
+    right_codes = {row["right_code"] for row in assignments}
     granted = {
         (row["resource_code"], row["action"])
-        for row in catalog.data or []
+        for row in right_catalog_rows(client)
+        if row["module_code"] == rights_module and row["right_code"] in right_codes
     }
     return {
         action: (
@@ -2321,20 +2382,31 @@ def api_list_records(module_slug):
     status_filter = requested_status if is_admin else "active"
     business_columns = [field["column"] for field in config["fields"]]
     admin_columns = business_columns + ["is_deleted", "stamp"]
+
+    def load_current_prices():
+        # Errors are returned, not raised, so they keep their own messages
+        # below instead of failing the whole list.
+        try:
+            return client.table("v_product_current_price").select(
+                "prodcode, unitprice"
+            ).execute()
+        except (APIError, httpx.HTTPError, RuntimeError) as error:
+            return error
+
     try:
-        active = client.table(config["active_view"]).select(
-            ", ".join(admin_columns if is_admin else business_columns)
-        ).execute()
-        active_rows = active.data or []
-        inactive_rows = []
-        if is_admin:
-            inactive = (
+        active_rows, inactive_rows, prices = run_parallel(
+            query_rows(
+                client.table(config["active_view"]).select(
+                    ", ".join(admin_columns if is_admin else business_columns)
+                )
+            ),
+            query_rows(
                 client.table(config["table"])
                 .select(", ".join(admin_columns))
                 .eq("is_deleted", True)
-                .execute()
-            )
-            inactive_rows = inactive.data or []
+            ) if is_admin else list,
+            load_current_prices if module_slug == "products" else (lambda: None),
+        )
         counts = {"active": len(active_rows), "inactive": len(inactive_rows)}
         counts["all"] = counts["active"] + counts["inactive"]
         rows = (
@@ -2366,11 +2438,8 @@ def api_list_records(module_slug):
     ]
     if module_slug == "products":
         try:
-            prices = (
-                client.table("v_product_current_price")
-                .select("prodcode, unitprice")
-                .execute()
-            )
+            if isinstance(prices, Exception):
+                raise prices
             price_map = {
                 row["prodcode"]: row["unitprice"]
                 for row in (prices.data or [])
@@ -3677,20 +3746,9 @@ def get_sales_access(action=None, details=False):
 def report_rights_for_user(client, profile, permissions):
     if profile["role"] in {"admin", "superadmin"}:
         return {report["right_code"] for report in REPORTS}
-    try:
-        assignments = (
-            client.table("user_permission")
-            .select("right_code")
-            .eq("user_id", profile["id"])
-            .eq("is_deleted", False)
-            .execute()
-        )
-    except APIError as error:
-        if error.code not in {"PGRST205", "42P01"}:
-            raise
-        assignments = None
-    if assignments is not None and assignments.data:
-        return {row["right_code"] for row in assignments.data}
+    assignments = user_right_assignments(client, profile["id"])
+    if assignments:
+        return {row["right_code"] for row in assignments}
     if permissions["Reports"]["view"]:
         return {report["right_code"] for report in REPORTS}
     return set()
@@ -3846,20 +3904,37 @@ def report_error_response(error):
     return jsonify(error="Report could not be generated. Please try again."), 502
 
 
+def active_product_reference_queries(admin_client):
+    return (
+        query_rows(
+            admin_client.table("product_active")
+            .select("prodcode,description,unit")
+            .order("description")
+        ),
+        query_rows(
+            admin_client.table("pricehist_current")
+            .select("prodcode,effdate,unitprice")
+        ),
+    )
+
+
+def active_customer_employee_queries(admin_client):
+    return (
+        query_rows(
+            admin_client.table("customer_active")
+            .select("custno,custname")
+            .order("custname")
+        ),
+        query_rows(
+            admin_client.table("employee_active")
+            .select("empno,firstname,lastname")
+            .order("lastname")
+        ),
+    )
+
+
 def active_product_references(admin_client):
-    products = (
-        admin_client.table("product_active")
-        .select("prodcode,description,unit")
-        .order("description")
-        .execute()
-        .data or []
-    )
-    prices = (
-        admin_client.table("pricehist_current")
-        .select("prodcode,effdate,unitprice")
-        .execute()
-        .data or []
-    )
+    products, prices = run_parallel(*active_product_reference_queries(admin_client))
     return (
         {row["prodcode"]: row for row in products},
         {row["prodcode"]: row for row in prices},
@@ -3867,19 +3942,8 @@ def active_product_references(admin_client):
 
 
 def active_customer_employee_references(admin_client):
-    customers = (
-        admin_client.table("customer_active")
-        .select("custno,custname")
-        .order("custname")
-        .execute()
-        .data or []
-    )
-    employees = (
-        admin_client.table("employee_active")
-        .select("empno,firstname,lastname")
-        .order("lastname")
-        .execute()
-        .data or []
+    customers, employees = run_parallel(
+        *active_customer_employee_queries(admin_client)
     )
     return (
         {row["custno"]: row for row in customers},
@@ -3921,25 +3985,38 @@ def api_list_sales():
     if not is_admin:
         requested_status = "active"
     try:
-        active_rows = (
-            client.table("sales_active")
-            .select("transno,salesdate,custno,empno,stamp")
-            .order("salesdate", desc=True)
-            .order("transno", desc=True)
-            .execute()
-            .data or []
-        )
-        inactive_rows = []
-        if is_admin:
-            inactive_rows = (
+        admin_client = get_admin_client()
+        active_rows, inactive_rows, customers, employees, balances = run_parallel(
+            query_rows(
+                client.table("sales_active")
+                .select("transno,salesdate,custno,empno,stamp")
+                .order("salesdate", desc=True)
+                .order("transno", desc=True)
+            ),
+            query_rows(
                 client.table("sales")
                 .select("transno,salesdate,custno,empno,is_deleted,stamp")
                 .eq("is_deleted", True)
                 .order("salesdate", desc=True)
                 .order("transno", desc=True)
-                .execute()
-                .data or []
-            )
+            ) if is_admin else list,
+            query_rows(
+                admin_client.table("customer_active")
+                .select("custno,custname")
+                .order("custname")
+            ),
+            query_rows(
+                admin_client.table("employee_active")
+                .select("empno,firstname,lastname")
+                .order("lastname")
+            ),
+            query_rows(
+                admin_client.table("v_sale_payment_balance")
+                .select("transno,total_amount,total_paid,balance,status")
+            ),
+        )
+        customer_map = {row["custno"]: row for row in customers}
+        employee_map = {row["empno"]: row for row in employees}
         active_rows = [
             {**row, "is_deleted": False}
             for row in active_rows
@@ -3953,16 +4030,6 @@ def api_list_sales():
             active_rows if requested_status == "active"
             else inactive_rows if requested_status == "inactive"
             else active_rows + inactive_rows
-        )
-        admin_client = get_admin_client()
-        customer_map, employee_map = active_customer_employee_references(
-            admin_client
-        )
-        balances = (
-            admin_client.table("v_sale_payment_balance")
-            .select("transno,total_amount,total_paid,balance,status")
-            .execute()
-            .data or []
         )
     except (APIError, httpx.HTTPError, RuntimeError) as error:
         return sales_error_response(error)
@@ -4039,16 +4106,16 @@ def api_sales_lookups():
         return jsonify(error="Sale entry permission is required to load these choices."), 403
     try:
         admin_client = get_admin_client()
-        customer_map = {}
-        employee_map = {}
-        product_map = {}
-        price_map = {}
-        if sales_actions["create"] or sales_actions["edit"]:
-            customer_map, employee_map = active_customer_employee_references(
-                admin_client
-            )
-        if detail_actions["create"]:
-            product_map, price_map = active_product_references(admin_client)
+        load_people = sales_actions["create"] or sales_actions["edit"]
+        load_products = detail_actions["create"]
+        customers, employees, products, prices = run_parallel(
+            *(active_customer_employee_queries(admin_client) if load_people else (list, list)),
+            *(active_product_reference_queries(admin_client) if load_products else (list, list)),
+        )
+        customer_map = {row["custno"]: row for row in customers}
+        employee_map = {row["empno"]: row for row in employees}
+        product_map = {row["prodcode"]: row for row in products}
+        price_map = {row["prodcode"]: row for row in prices}
     except (APIError, httpx.HTTPError, RuntimeError) as error:
         return sales_error_response(error)
     return jsonify(
@@ -4242,67 +4309,60 @@ def api_get_sale(transno):
     if not is_admin:
         requested_status = "active"
     try:
-        sale = get_sale_for_details(
-            client, transno, is_admin, requested_status
-        )
-        if sale is None:
-            return jsonify(error="Sale not found."), 404
-        active_lines = (
-            client.table("salesdetail_active")
-            .select("transno,prodcode,quantity")
-            .eq("transno", transno)
-            .execute()
-            .data or []
-        )
-        inactive_lines = []
-        active_payments = (
-            client.table("payment_active")
-            .select("orno,paydate,amount,transno")
-            .eq("transno", transno)
-            .execute()
-            .data or []
-        )
-        inactive_payments = []
-        if is_admin:
-            inactive_lines = (
+        admin_client = get_admin_client()
+        # The sale header check and the reads that hang off it are
+        # independent queries, so they run together; a missing sale still
+        # returns 404 before anything else is used.
+        (
+            sale, active_lines, active_payments, inactive_lines,
+            inactive_payments, line_amounts, balance_response, products,
+        ) = run_parallel(
+            lambda: get_sale_for_details(
+                client, transno, is_admin, requested_status
+            ),
+            query_rows(
+                client.table("salesdetail_active")
+                .select("transno,prodcode,quantity")
+                .eq("transno", transno)
+            ),
+            query_rows(
+                client.table("payment_active")
+                .select("orno,paydate,amount,transno")
+                .eq("transno", transno)
+            ),
+            query_rows(
                 client.table("salesdetail")
                 .select("transno,prodcode,quantity,is_deleted,stamp")
                 .eq("transno", transno)
                 .eq("is_deleted", True)
-                .execute()
-                .data or []
-            )
-            inactive_payments = (
+            ) if is_admin else list,
+            query_rows(
                 client.table("payment")
                 .select("orno,paydate,amount,transno,is_deleted,stamp")
                 .eq("transno", transno)
                 .eq("is_deleted", True)
+            ) if is_admin else list,
+            query_rows(
+                admin_client
+                .table("v_sale_line_amounts")
+                .select("transno,prodcode,quantity,unitprice,line_amount")
+                .eq("transno", transno)
+            ),
+            lambda: (
+                admin_client
+                .table("v_sale_payment_balance")
+                .select("total_amount,total_paid,balance,status")
+                .eq("transno", transno)
+                .maybe_single()
                 .execute()
-                .data or []
-            )
-        admin_client = get_admin_client()
-        line_amounts = (
-            admin_client
-            .table("v_sale_line_amounts")
-            .select("transno,prodcode,quantity,unitprice,line_amount")
-            .eq("transno", transno)
-            .execute()
-            .data or []
+            ),
+            query_rows(
+                admin_client.table("product_active")
+                .select("prodcode,description,unit")
+            ),
         )
-        balance_response = (
-            admin_client
-            .table("v_sale_payment_balance")
-            .select("total_amount,total_paid,balance,status")
-            .eq("transno", transno)
-            .maybe_single()
-            .execute()
-        )
-        products = (
-            admin_client.table("product_active")
-            .select("prodcode,description,unit")
-            .execute()
-            .data or []
-        )
+        if sale is None:
+            return jsonify(error="Sale not found."), 404
         product_map = {row["prodcode"]: row for row in products}
     except (APIError, httpx.HTTPError, RuntimeError) as error:
         return sales_error_response(error)
@@ -4709,10 +4769,38 @@ def report_sales_in_range(admin_client, filters):
     return query.order("salesdate", desc=True).execute().data or []
 
 
+def earliest_sale_date():
+    """First sale date on record, used as the reports' default "From" date so
+    a report never opens on an empty range. None when it cannot be read."""
+    try:
+        rows = (
+            get_admin_client()
+            .table("sales_active")
+            .select("salesdate")
+            .order("salesdate")
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+    except (APIError, httpx.HTTPError):
+        app.logger.exception("Earliest sale date could not be loaded")
+        return None
+    return rows[0].get("salesdate") if rows else None
+
+
 def report_columns_and_rows(admin_client, report, filters):
     report_slug = report["slug"]
     if report_slug in {"top-customers", "top-products"}:
-        sales = report_sales_in_range(admin_client, filters)
+        lookup_query = (
+            admin_client.table("customer").select("custno,custname")
+            if report_slug == "top-customers"
+            else admin_client.table("product").select("prodcode,description,unit")
+        )
+        sales, lookup_rows = run_parallel(
+            lambda: report_sales_in_range(admin_client, filters),
+            query_rows(lookup_query),
+        )
         sale_map = {row["transno"]: row for row in sales}
         transnos = list(sale_map)
         lines = []
@@ -4725,13 +4813,7 @@ def report_columns_and_rows(admin_client, report, filters):
                 .data or []
             )
         if report_slug == "top-customers":
-            customers = (
-                admin_client.table("customer")
-                .select("custno,custname")
-                .execute()
-                .data or []
-            )
-            customer_map = {row["custno"]: row for row in customers}
+            customer_map = {row["custno"]: row for row in lookup_rows}
             totals = {}
             for line in lines:
                 custno = sale_map[line["transno"]].get("custno")
@@ -4754,13 +4836,7 @@ def report_columns_and_rows(admin_client, report, filters):
                 {"key": "totalSales", "label": "Total Sales"},
             ], rows[:filters["topN"]]
 
-        products = (
-            admin_client.table("product")
-            .select("prodcode,description,unit")
-            .execute()
-            .data or []
-        )
-        product_map = {row["prodcode"]: row for row in products}
+        product_map = {row["prodcode"]: row for row in lookup_rows}
         totals = {}
         for line in lines:
             prodcode = line["prodcode"]
@@ -4789,18 +4865,16 @@ def report_columns_and_rows(admin_client, report, filters):
         ], rows[:filters["topN"]]
 
     if report_slug == "product-master-list":
-        products = (
-            admin_client.table("product_active")
-            .select("prodcode,description,unit")
-            .order("description")
-            .execute()
-            .data or []
-        )
-        prices = (
-            admin_client.table("pricehist_current")
-            .select("prodcode,effdate,unitprice")
-            .execute()
-            .data or []
+        products, prices = run_parallel(
+            query_rows(
+                admin_client.table("product_active")
+                .select("prodcode,description,unit")
+                .order("description")
+            ),
+            query_rows(
+                admin_client.table("pricehist_current")
+                .select("prodcode,effdate,unitprice")
+            ),
         )
         price_map = {row["prodcode"]: row for row in prices}
         rows = [
@@ -4824,19 +4898,17 @@ def report_columns_and_rows(admin_client, report, filters):
         ], rows
 
     if report_slug in {"active-employees", "all-employees"}:
-        employees = (
-            admin_client.table("employee_active")
-            .select("empno,firstname,lastname,gender,hiredate,sepdate")
-            .order("lastname")
-            .order("firstname")
-            .execute()
-            .data or []
-        )
-        current_rows = (
-            admin_client.table("v_employee_current")
-            .select("empno,jobcode,jobdesc,deptcode,deptname")
-            .execute()
-            .data or []
+        employees, current_rows = run_parallel(
+            query_rows(
+                admin_client.table("employee_active")
+                .select("empno,firstname,lastname,gender,hiredate,sepdate")
+                .order("lastname")
+                .order("firstname")
+            ),
+            query_rows(
+                admin_client.table("v_employee_current")
+                .select("empno,jobcode,jobdesc,deptcode,deptname")
+            ),
         )
         current_map = {row["empno"]: row for row in current_rows}
         if report_slug == "active-employees":
@@ -4872,30 +4944,23 @@ def report_columns_and_rows(admin_client, report, filters):
 
     if report_slug == "employee-job-history":
         employee_no = filters["employeeNo"]
-        employee_response = (
-            admin_client.table("employee_active")
-            .select("empno")
-            .eq("empno", employee_no)
-            .maybe_single()
-            .execute()
+        employee_matches, history, jobs, departments = run_parallel(
+            query_rows(
+                admin_client.table("employee_active")
+                .select("empno")
+                .eq("empno", employee_no)
+            ),
+            query_rows(
+                admin_client.table("jobhistory_active")
+                .select("effdate,jobcode,salary,deptcode")
+                .eq("empno", employee_no)
+                .order("effdate")
+            ),
+            query_rows(admin_client.table("job").select("jobcode,jobdesc")),
+            query_rows(admin_client.table("department").select("deptcode,deptname")),
         )
-        if employee_response.data is None:
+        if not employee_matches:
             raise ValueError("Choose an active employee.")
-        history = (
-            admin_client.table("jobhistory_active")
-            .select("effdate,jobcode,salary,deptcode")
-            .eq("empno", employee_no)
-            .order("effdate")
-            .execute()
-            .data or []
-        )
-        jobs = admin_client.table("job").select("jobcode,jobdesc").execute().data or []
-        departments = (
-            admin_client.table("department")
-            .select("deptcode,deptname")
-            .execute()
-            .data or []
-        )
         job_map = {row["jobcode"]: row for row in jobs}
         department_map = {row["deptcode"]: row for row in departments}
         rows = [
@@ -4917,7 +4982,11 @@ def report_columns_and_rows(admin_client, report, filters):
         ], rows
 
     if report_slug == "top-sales":
-        sales = report_sales_in_range(admin_client, filters)
+        sales, customers, employees = run_parallel(
+            lambda: report_sales_in_range(admin_client, filters),
+            query_rows(admin_client.table("customer").select("custno,custname")),
+            query_rows(admin_client.table("employee").select("empno,firstname,lastname")),
+        )
         transnos = [row["transno"] for row in sales]
         totals = []
         if transnos:
@@ -4929,8 +4998,6 @@ def report_columns_and_rows(admin_client, report, filters):
                 .data or []
             )
         total_map = {row["transno"]: row["total_amount"] for row in totals}
-        customers = admin_client.table("customer").select("custno,custname").execute().data or []
-        employees = admin_client.table("employee").select("empno,firstname,lastname").execute().data or []
         customer_map = {row["custno"]: row for row in customers}
         employee_map = {row["empno"]: row for row in employees}
         rows = [
@@ -5003,6 +5070,9 @@ def report_workspace(report_slug):
         profile=profile,
         module=WORKSPACE_MODULES[-1],
         report=report,
+        default_from_date=(
+            earliest_sale_date() if "dates" in report["filters"] else None
+        ),
         sidebar_modules=module_cards(permissions),
     )
 
