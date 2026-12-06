@@ -1,11 +1,10 @@
-# Hope, Inc. ERP — MAGIC-5
+# ERP MAGIC 5
 
-An Information Management group project building a small-business ERP with
-Flask, Supabase Auth, and a Supabase PostgreSQL database.
+An Information Management group project developing an integrated ERP web application using Flask, Supabase Auth, and Supabase PostgreSQL.
 
 The application brings customer, product, human-resources, sales, reporting,
-and user-access workflows together behind role- and permission-aware screens.
-It is a course project under active development, not a production-hardened ERP.
+and user-access workflows together in one role- and permission-aware system.
+It is an academic project under active development and is not production-hardened.
 
 ## Features
 
@@ -31,7 +30,9 @@ It is a course project under active development, not a production-hardened ERP.
 
 Administrators and Superadmins have broad access. Regular Users see only
 modules and actions granted to them. Database policies remain the enforcement
-boundary; hiding a button is not a substitute for server-side authorization.
+boundary for queries made with the authenticated client. Server-side operations
+using the service-role key bypass RLS and rely on the app's permission checks.
+Hiding a button is not a substitute for server-side authorization.
 
 ## Run locally on Windows
 
