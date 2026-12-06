@@ -824,5 +824,75 @@ class ReportFilterTests(unittest.TestCase):
         self.assertTrue(permissions["Reports"]["view"])
 
 
+class ModulePermissionMappingTests(unittest.TestCase):
+    def test_only_module_resource_view_right_grants_parent_module(self):
+        cases = (
+            (
+                "hr",
+                "Human Resources",
+                "hr.view",
+                "hr.jobHistory.view",
+                "job_history",
+            ),
+            (
+                "sales",
+                "Sales",
+                "sales.view",
+                "sales.details.view",
+                "sale_details",
+            ),
+            (
+                "reports",
+                "Reports",
+                "reports.view",
+                "reports.topSales.view",
+                "top_sales",
+            ),
+        )
+        profile = {"id": "user-1", "role": "user"}
+
+        for module_code, module_name, parent_right, child_right, child_resource in cases:
+            catalog = [
+                {
+                    "right_code": parent_right,
+                    "module_code": module_code,
+                    "resource_code": module_code,
+                    "action": "view",
+                },
+                {
+                    "right_code": child_right,
+                    "module_code": module_code,
+                    "resource_code": child_resource,
+                    "action": "view",
+                },
+            ]
+            for right_code, should_show_module in (
+                (parent_right, True),
+                (child_right, False),
+            ):
+                with self.subTest(right_code=right_code):
+                    with (
+                        patch.object(
+                            web_app,
+                            "user_right_assignments",
+                            return_value=[{"right_code": right_code}],
+                        ),
+                        patch.object(
+                            web_app, "right_catalog_rows", return_value=catalog
+                        ),
+                    ):
+                        permissions = web_app.get_permissions_for_user(
+                            object(), profile
+                        )
+
+                    self.assertEqual(
+                        permissions[module_name]["view"], should_show_module
+                    )
+                    module_names = {
+                        card["name"] for card in web_app.module_cards(permissions)
+                    }
+                    self.assertEqual(module_name in module_names, should_show_module)
+
+
 if __name__ == "__main__":
     unittest.main()
