@@ -110,7 +110,20 @@ function historyUrl() {
   return `/api/hr/employees/${encodeURIComponent(config.employeeNo)}/job-history`;
 }
 
+// Shows a loading row while the table is still empty (first load), so
+// the list never looks blank during a slow request.
 async function loadHistory() {
+  const finishLoading = historyBody.children.length
+    ? () => {}
+    : window.showTableLoading?.(historyBody, "Loading job history…") || (() => {});
+  try {
+    await fetchHistory();
+  } finally {
+    finishLoading();
+  }
+}
+
+async function fetchHistory() {
   historyMessage.textContent = "";
   const params = new URLSearchParams({
     status: config.isAdmin ? currentStatus : "active",

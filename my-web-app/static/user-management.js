@@ -344,7 +344,20 @@ function renderUsers(users) {
   }
 }
 
+// Shows a loading row while the table is still empty (first load), so
+// the list never looks blank during a slow request.
 async function loadUsers() {
+  const finishLoading = usersTable.children.length
+    ? () => {}
+    : window.showTableLoading?.(usersTable, "Loading users…") || (() => {});
+  try {
+    await fetchUsers();
+  } finally {
+    finishLoading();
+  }
+}
+
+async function fetchUsers() {
   try {
     const params = new URLSearchParams({
       status: currentUserStatus,

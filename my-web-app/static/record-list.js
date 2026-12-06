@@ -120,6 +120,7 @@ function renderHeader() {
     const heading = document.createElement("th");
     heading.scope = "col";
     heading.textContent = "Current Price";
+    heading.dataset.label = "Current Price";
     row.appendChild(heading);
   }
   if (config.isAdmin) {
@@ -249,10 +250,13 @@ function updateResultCount(filteredCount) {
     : `${records.length} results.`;
 }
 
-async function loadRecords() {
+async function loadRecords({showLoading = false} = {}) {
   recordMessage.textContent = "";
   recordResultCount.textContent = "";
   const requestedFilterKey = recordFilterKey();
+  const finishLoading = showLoading || !recordTableBody.children.length
+    ? window.showTableLoading(recordTableBody, `Loading ${config.title.toLowerCase()}…`)
+    : () => {};
   try {
     const result = await request(`/api/records/${config.module}?${requestedFilterKey}`);
     if (requestedFilterKey !== recordFilterKey()) return;
@@ -273,6 +277,8 @@ async function loadRecords() {
     records = [];
     loadedFilterKey = requestedFilterKey;
     recordResultCount.textContent = "";
+  } finally {
+    finishLoading();
   }
 }
 
@@ -415,7 +421,7 @@ recordTabs?.addEventListener("click", (event) => {
     button.classList.toggle("is-active", button === tab);
     button.setAttribute("aria-selected", String(button === tab));
   });
-  loadRecords();
+  loadRecords({showLoading: true});
 });
 
 renderHeader();
