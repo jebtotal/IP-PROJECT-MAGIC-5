@@ -4783,7 +4783,9 @@ def earliest_sale_date():
             .data
             or []
         )
-    except (APIError, httpx.HTTPError):
+    except (APIError, httpx.HTTPError, RuntimeError):
+        # RuntimeError: SUPABASE_SERVICE_ROLE_KEY is not set. The page still
+        # loads and the browser falls back to January 1 of this year.
         app.logger.exception("Earliest sale date could not be loaded")
         return None
     return rows[0].get("salesdate") if rows else None
