@@ -272,6 +272,7 @@ class SalesReportsTests(unittest.TestCase):
             patch.object(
                 app, "report_rights_for_user", return_value=granted_reports
             ),
+            patch.object(app, "earliest_sale_date", return_value="2010-06-27"),
         ):
             test_client = app.app.test_client()
             sales_response = test_client.get("/sales")
@@ -285,6 +286,41 @@ class SalesReportsTests(unittest.TestCase):
         self.assertNotIn(b"Top Customers", reports_response.data)
         self.assertEqual(report_response.status_code, 200)
         self.assertIn(b"Run Report", report_response.data)
+        self.assertIn(b'defaultFromDate: "2010-06-27"', report_response.data)
+
+    def test_report_page_loads_without_service_role_key(self):
+        profile = {
+            "id": "user-1",
+            "email": "user@example.test",
+            "full_name": "Test User",
+            "role": "user",
+            "status": "approved",
+        }
+        permissions = app.empty_permissions()
+        permissions["Reports"]["view"] = True
+
+        with (
+            patch.object(app, "get_authenticated_client", return_value=SimpleNamespace()),
+            patch.object(app, "get_current_profile", return_value=profile),
+            patch.object(app, "profile_is_active", return_value=True),
+            patch.object(app, "get_permissions_for_user", return_value=permissions),
+            patch.object(
+                app, "report_rights_for_user",
+                return_value={"reports.topSales.view"},
+            ),
+            patch.object(
+                app, "get_admin_client",
+                side_effect=RuntimeError(
+                    "SUPABASE_SERVICE_ROLE_KEY must be set for administration"
+                ),
+            ),
+            self.assertLogs(app.app.logger, level="ERROR"),
+        ):
+            response = app.app.test_client().get("/reports/top-sales")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Run Report", response.data)
+        self.assertIn(b"defaultFromDate: null", response.data)
 
     def test_report_page_redirects_users_who_must_set_a_password(self):
         test_client = app.app.test_client()
@@ -300,6 +336,59 @@ class SalesReportsTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/set-password")
+
+    def render_dashboard(self, permissions, tables):
+        profile = {
+            "id": "user-1",
+            "email": "user@example.test",
+            "full_name": "Test User",
+            "role": "user",
+            "status": "approved",
+        }
+        with (
+            patch.object(app, "get_authenticated_client", return_value=ReportClient(tables)),
+            patch.object(app, "get_current_profile", return_value=profile),
+            patch.object(app, "profile_is_active", return_value=True),
+            patch.object(app, "get_permissions_for_user", return_value=permissions),
+        ):
+            response = app.app.test_client().get("/")
+        self.assertEqual(response.status_code, 200)
+        return response.get_data(as_text=True)
+
+    def test_dashboard_shows_every_card_with_full_access(self):
+        permissions = app.empty_permissions()
+        for module in ("Customer", "Product", "Sales"):
+            permissions[module]["view"] = True
+        page = self.render_dashboard(permissions, {
+            "customer_active": [{"custno": "C0001"}, {"custno": "C0002"}],
+            "product_active": [{"prodcode": "AK0001"}],
+            "sales_active": [{"transno": "TR000001", "salesdate": "2010-06-27"}],
+            "v_sale_payment_balance": [
+                {"transno": "TR000001", "total_amount": "150.50", "status": "partial"},
+            ],
+        })
+
+        for label in ("Total Customers", "Products", "Open Orders", "Revenue"):
+            self.assertIn(f'<span class="stat-label">{label}</span>', page)
+        self.assertIn("$150.50", page)
+
+    def test_dashboard_hides_cards_the_user_cannot_view(self):
+        permissions = app.empty_permissions()
+        permissions["Customer"]["view"] = True
+        # Only the customer table exists: any other lookup would raise.
+        page = self.render_dashboard(permissions, {
+            "customer_active": [{"custno": "C0001"}],
+        })
+
+        self.assertIn('<span class="stat-label">Total Customers</span>', page)
+        for label in ("Products", "Open Orders", "Revenue"):
+            self.assertNotIn(f'<span class="stat-label">{label}</span>', page)
+        self.assertNotIn("$0.00", page)
+
+    def test_dashboard_omits_statistics_without_any_access(self):
+        page = self.render_dashboard(app.empty_permissions(), {})
+
+        self.assertNotIn('aria-label="Workspace statistics"', page)
 
 
 if __name__ == "__main__":
