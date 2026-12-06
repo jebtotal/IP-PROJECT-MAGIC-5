@@ -979,6 +979,13 @@ def get_dashboard_stats(client, permissions):
     show_customers = has_permission(permissions, "Customer", "view")
     show_products = has_permission(permissions, "Product", "view")
     show_sales = has_permission(permissions, "Sales", "view")
+    # The dashboard shows only the cards the user may view, so a user without
+    # Sales access never sees a misleading "$0.00" revenue.
+    stats["visible"] = {
+        "customers": show_customers,
+        "products": show_products,
+        "sales": show_sales,
+    }
     customers, products, sales, balances = run_parallel(
         guarded("Customer", client.table("customer_active").select("custno"))
         if show_customers else (lambda: None),
