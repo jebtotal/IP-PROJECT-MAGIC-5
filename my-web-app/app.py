@@ -828,13 +828,11 @@ def get_permissions_for_user(client, profile):
         }
     assignments = user_right_assignments(client, profile["id"])
     if assignments:
-        # resource_code is left out on purpose: that is what this lookup has
-        # always passed to rights_to_permissions, so module access stays the
-        # same (a report-only right still counts as Reports view here).
         catalog = [
             {
                 "right_code": row["right_code"],
                 "module_code": row["module_code"],
+                "resource_code": row["resource_code"],
                 "action": row["action"],
             }
             for row in right_catalog_rows(client)
@@ -868,6 +866,11 @@ def rights_to_permissions(catalog, assignments):
     granted = {row["right_code"] for row in assignments}
     for right in catalog:
         if right["right_code"] not in granted:
+            continue
+        if (
+            right["action"] == "view"
+            and right.get("resource_code") != right["module_code"]
+        ):
             continue
         if right.get("resource_code") in {
             report["resource_code"] for report in REPORTS
