@@ -16,229 +16,222 @@ import app as web_app
 
 
 class SalesDetailValidationTests(unittest.TestCase):
-    def test_quantity_and_product_are_normalized(self):
-        values, error = web_app.parse_sale_detail(
-            {"productCode": "  PR0001 ", "quantity": "12.50"}
-        )
+    # The live routes validate the quantity with sales_detail_values; the
+    # add-line route checks the product code itself before calling it.
+    def test_quantity_is_normalized_to_two_decimals(self):
+        values, error = web_app.sales_detail_values({"quantity": " 12.5 "})
 
         self.assertIsNone(error)
-        self.assertEqual(
-            values,
-            {"product_code": "PR0001", "quantity": "12.50"},
-        )
+        self.assertEqual(values, {"quantity": "12.50"})
 
-    def test_zero_quantity_is_rejected(self):
-        values, error = web_app.parse_sale_detail(
-            {"productCode": "PR0001", "quantity": "0"}
-        )
+    def test_zero_negative_and_non_numeric_quantities_are_rejected(self):
+        for quantity in ("0", "-1", "abc", "NaN", "Infinity", 5):
+            with self.subTest(quantity=quantity):
+                values, error = web_app.sales_detail_values({"quantity": quantity})
+                self.assertIsNone(values)
+                self.assertIsNotNone(error)
 
-        self.assertIsNone(values)
-        self.assertIn("greater than zero", error)
+    def test_quantity_precision_and_database_range_are_enforced(self):
+        for quantity in ("1.001", "100000000"):
+            with self.subTest(quantity=quantity):
+                values, error = web_app.sales_detail_values({"quantity": quantity})
+                self.assertIsNone(values)
+                self.assertIn("2 decimal places", error)
 
-    def test_quantity_with_more_than_two_decimal_places_is_rejected(self):
-        values, error = web_app.parse_sale_detail(
-            {"productCode": "PR0001", "quantity": "1.001"}
-        )
-
-        self.assertIsNone(values)
-        self.assertIn("two decimal places", error)
-
-    def test_quantity_outside_database_precision_is_rejected(self):
-        values, error = web_app.parse_sale_detail(
-            {"productCode": "PR0001", "quantity": "100000000"}
-        )
-
-        self.assertIsNone(values)
-        self.assertIn("eight integer digits", error)
-
-    def test_unsupported_fields_and_invalid_product_are_rejected(self):
-        values, error = web_app.parse_sale_detail(
-            {"productCode": "PR0001", "quantity": "1", "unitPrice": "10"}
+    def test_unsupported_fields_are_rejected(self):
+        values, error = web_app.sales_detail_values(
+            {"quantity": "1", "unitPrice": "10"}
         )
         self.assertIsNone(values)
-        self.assertIn("product and quantity", error)
-
-        values, error = web_app.parse_sale_detail(
-            {"productCode": "TOOLONG7", "quantity": "1"}
-        )
-        self.assertIsNone(values)
-        self.assertIn("valid product", error)
+        self.assertIn("quantity", error)
 
 
 class SalesPaymentValidationTests(unittest.TestCase):
     def test_payment_date_and_amount_are_normalized(self):
-        values, error = web_app.parse_sale_payment(
-            {"paymentDate": "2026-11-22", "amount": "1250.50"}
+        values, error = web_app.payment_values(
+            {"payDate": "2026-11-22", "amount": "1250.5"}
         )
 
         self.assertIsNone(error)
-        self.assertEqual(
-            values,
-            {"payment_date": "2026-11-22", "amount": "1250.50"},
-        )
+        self.assertEqual(values, {"paydate": "2026-11-22", "amount": "1250.50"})
 
     def test_invalid_date_and_nonpositive_amount_are_rejected(self):
-        values, error = web_app.parse_sale_payment(
-            {"paymentDate": "2026-02-30", "amount": "1.00"}
+        values, error = web_app.payment_values(
+            {"payDate": "2026-02-30", "amount": "1.00"}
         )
         self.assertIsNone(values)
         self.assertIn("valid payment date", error)
 
-        values, error = web_app.parse_sale_payment(
-            {"paymentDate": "2026-11-22", "amount": "0"}
+        values, error = web_app.payment_values(
+            {"payDate": "2026-11-22", "amount": "0"}
         )
         self.assertIsNone(values)
-        self.assertIn("greater than zero", error)
+        self.assertIn("positive amount", error)
 
     def test_amount_precision_and_numeric_range_are_enforced(self):
         for amount in ("1.001", "100000000", "NaN", "Infinity"):
             with self.subTest(amount=amount):
-                values, error = web_app.parse_sale_payment(
-                    {"paymentDate": "2026-11-22", "amount": amount}
+                values, error = web_app.payment_values(
+                    {"payDate": "2026-11-22", "amount": amount}
                 )
                 self.assertIsNone(values)
-                self.assertIn("two decimal places", error)
+                self.assertIn("2 decimal places", error)
 
     def test_unexpected_fields_and_boolean_amount_are_rejected(self):
-        values, error = web_app.parse_sale_payment(
-            {"paymentDate": "2026-11-22", "amount": "5", "receiptNo": "OR000001"}
+        values, error = web_app.payment_values(
+            {"payDate": "2026-11-22", "amount": "5", "orNo": "OR000001"}
         )
         self.assertIsNone(values)
         self.assertIn("payment date and amount", error)
 
-        values, error = web_app.parse_sale_payment(
-            {"paymentDate": "2026-11-22", "amount": True}
+        values, error = web_app.payment_values(
+            {"payDate": "2026-11-22", "amount": True}
         )
         self.assertIsNone(values)
-        self.assertIn("valid payment amount", error)
+        self.assertIn("valid amount", error)
 
 
 class SalesStatusRouteTests(unittest.TestCase):
-    class RpcClient:
-        def __init__(self):
-            self.calls = []
+    """Covers the live /api/sales routes, which authorize via get_sales_access."""
 
-        def rpc(self, name, params):
-            self.calls.append((name, params))
-            return self
+    SALES_ACTIONS = {"view": True, "create": True, "edit": True, "delete": True}
+    DETAIL_ACTIONS = {"view": True, "create": True, "edit": True, "delete": True}
+
+    class FakeQuery:
+        def __init__(self, client, table, rows):
+            self.client = client
+            self.table_name = table
+            self.rows = rows
+            self.ops = []
+
+        def __getattr__(self, name):
+            def record(*args, **kwargs):
+                self.ops.append((name, args))
+                return self
+            return record
 
         def execute(self):
-            return type("Response", (), {"data": True})()
+            self.client.calls.append((self.table_name, self.ops))
+            return SimpleNamespace(data=self.rows)
+
+    class FakeClient:
+        def __init__(self, tables=None):
+            self.tables = tables or {}
+            self.calls = []
+
+        def table(self, name):
+            return SalesStatusRouteTests.FakeQuery(
+                self, name, self.tables.get(name, [])
+            )
+
+    def access(self, client, role):
+        return patch.object(
+            web_app,
+            "get_sales_access",
+            return_value=(
+                client,
+                {"role": role},
+                self.SALES_ACTIONS,
+                self.DETAIL_ACTIONS,
+                None,
+            ),
+        )
 
     def request_with_csrf(self, client, path):
         with client.session_transaction() as session:
             session["csrf_token"] = "test-token"
         return client.patch(path, headers={"X-CSRF-Token": "test-token"})
 
-    def test_sales_list_returns_form_choices_with_initial_list_response(self):
-        class Query:
-            def select(self, _columns):
-                return self
-
-            def order(self, _column, **_kwargs):
-                return self
-
-            def eq(self, _column, _value):
-                return self
-
-            def execute(self):
-                return SimpleNamespace(data=[])
-
-        class SalesListClient:
-            def rpc(self, name):
-                if name == "hope_sales_balance_data":
-                    data = {"transactions": [], "customers": []}
-                elif name == "hope_sales_form_options":
-                    data = {
-                        "customers": [{"customerNo": "CU001", "customerName": "Customer"}],
-                        "salespeople": [{"employeeNo": "EM001", "fullName": "Employee"}],
-                        "saleDetailActions": {"view": True},
-                    }
-                else:
-                    raise AssertionError(f"Unexpected RPC: {name}")
-                return SimpleNamespace(execute=lambda: SimpleNamespace(data=data))
-
-            def table(self, _name):
-                return Query()
-
-        with patch.object(
-            web_app,
-            "get_record_access",
-            return_value=(
-                SalesListClient(),
-                {"role": "admin"},
-                web_app.RECORD_MODULES["sales"],
-                {"create": True, "delete": True},
-                None,
-            ),
+    def test_sales_list_joins_names_and_balances_for_non_admin(self):
+        client = self.FakeClient({
+            "sales_active": [{
+                "transno": "TR000001", "salesdate": "2026-11-20",
+                "custno": "CU001", "empno": "EM001", "stamp": "x",
+            }],
+        })
+        admin_client = self.FakeClient({
+            "customer_active": [{"custno": "CU001", "custname": "Customer"}],
+            "employee_active": [
+                {"empno": "EM001", "firstname": "Ana", "lastname": "Cruz"},
+            ],
+            "v_sale_payment_balance": [{
+                "transno": "TR000001", "total_amount": "100.00",
+                "total_paid": "40.00", "balance": "60.00", "status": "partial",
+            }],
+        })
+        with (
+            self.access(client, "user"),
+            patch.object(web_app, "get_admin_client", return_value=admin_client),
         ):
-            response = web_app.app.test_client().get("/api/sales")
+            response = web_app.app.test_client().get("/api/sales?status=all")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json["customers"], [
-            {"customerNo": "CU001", "customerName": "Customer"},
-        ])
-        self.assertEqual(response.json["salespeople"], [
-            {"employeeNo": "EM001", "fullName": "Employee"},
-        ])
+        self.assertFalse(response.json["is_admin"])
+        self.assertIsNone(response.json["counts"])
+        # Non-admins only ever see active sales, even when asking for "all".
+        self.assertEqual([call[0] for call in client.calls], ["sales_active"])
+        record = response.json["records"][0]
+        self.assertEqual(record["customerName"], "Customer")
+        self.assertEqual(record["employeeName"], "Ana Cruz")
+        self.assertEqual(record["balance"], "60.00")
+        self.assertEqual(record["paymentStatus"], "partial")
+        self.assertIsNone(record["stamp"])
 
-    def test_delete_uses_permission_checked_soft_delete_rpc(self):
-        rpc_client = self.RpcClient()
-        with patch.object(
-            web_app,
-            "get_record_access",
-            return_value=(rpc_client, {"role": "user"}, {}, {"delete": True}, None),
-        ):
+    def test_sales_list_rejects_unknown_status(self):
+        with self.access(self.FakeClient(), "admin"):
+            response = web_app.app.test_client().get("/api/sales?status=bogus")
+        self.assertEqual(response.status_code, 400)
+
+    def test_delete_soft_deletes_only_an_active_sale(self):
+        client = self.FakeClient({"sales": [{"transno": "TR000001"}]})
+        with self.access(client, "user"):
             response = self.request_with_csrf(
-                web_app.app.test_client(),
-                "/api/sales/TR000001/delete",
+                web_app.app.test_client(), "/api/sales/TR000001/delete"
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            rpc_client.calls,
-            [(
-                "hope_set_sale_deleted",
-                {"p_transno": "TR000001", "p_is_deleted": True},
-            )],
-        )
+        self.assertEqual(client.calls, [(
+            "sales",
+            [
+                ("update", ({"is_deleted": True},)),
+                ("eq", ("transno", "TR000001")),
+                ("eq", ("is_deleted", False)),
+            ],
+        )])
+
+    def test_delete_of_missing_sale_returns_404(self):
+        with self.access(self.FakeClient({"sales": []}), "user"):
+            response = self.request_with_csrf(
+                web_app.app.test_client(), "/api/sales/TR999999/delete"
+            )
+        self.assertEqual(response.status_code, 404)
 
     def test_non_admin_cannot_restore_sale(self):
-        rpc_client = self.RpcClient()
-        with patch.object(
-            web_app,
-            "get_record_access",
-            return_value=(rpc_client, {"role": "user"}, {}, {"delete": True}, None),
-        ):
+        client = self.FakeClient({"sales": [{"transno": "TR000001"}]})
+        with self.access(client, "user"):
             response = self.request_with_csrf(
-                web_app.app.test_client(),
-                "/api/sales/TR000001/restore",
+                web_app.app.test_client(), "/api/sales/TR000001/restore"
             )
 
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(rpc_client.calls, [])
+        self.assertEqual(client.calls, [])
 
-    def test_admin_restore_uses_permission_checked_soft_delete_rpc(self):
-        rpc_client = self.RpcClient()
-        with patch.object(
-            web_app,
-            "get_record_access",
-            return_value=(rpc_client, {"role": "admin"}, {}, {"delete": True}, None),
-        ):
+    def test_admin_restore_reactivates_only_an_inactive_sale(self):
+        client = self.FakeClient({"sales": [{"transno": "TR000001"}]})
+        with self.access(client, "admin"):
             response = self.request_with_csrf(
-                web_app.app.test_client(),
-                "/api/sales/TR000001/restore",
+                web_app.app.test_client(), "/api/sales/TR000001/restore"
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            rpc_client.calls,
-            [(
-                "hope_set_sale_deleted",
-                {"p_transno": "TR000001", "p_is_deleted": False},
-            )],
-        )
-
+        self.assertEqual(client.calls, [(
+            "sales",
+            [
+                ("update", ({"is_deleted": False},)),
+                ("eq", ("transno", "TR000001")),
+                ("eq", ("is_deleted", True)),
+            ],
+        )])
 
 class AuditLogAccessTests(unittest.TestCase):
     class RpcClient:
@@ -757,12 +750,16 @@ class LoginErrorTests(unittest.TestCase):
 
 
 class ReportFilterTests(unittest.TestCase):
+    @staticmethod
+    def report(slug):
+        return next(item for item in web_app.REPORTS if item["slug"] == slug)
+
     def test_top_reports_require_valid_date_range_and_bounded_top_n(self):
         filters, error = web_app.parse_report_filters(
-            "top_sales",
+            self.report("top-sales"),
             {
-                "startDate": "2026-11-01",
-                "endDate": "2026-11-22",
+                "fromDate": "2026-11-01",
+                "toDate": "2026-11-22",
                 "topN": "25",
             },
         )
@@ -770,35 +767,46 @@ class ReportFilterTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(
             filters,
-            {
-                "start_date": "2026-11-01",
-                "end_date": "2026-11-22",
-                "top_n": 25,
-                "employee_no": None,
-            },
+            {"fromDate": "2026-11-01", "toDate": "2026-11-22", "topN": 25},
         )
 
     def test_invalid_date_order_and_top_n_are_rejected(self):
         for query in (
-            {"startDate": "2026-11-23", "endDate": "2026-11-22", "topN": "10"},
-            {"startDate": "2026-11-01", "endDate": "2026-11-22", "topN": "101"},
-            {"startDate": "2026-11-01", "endDate": "2026-11-22", "topN": "1.5"},
+            {"fromDate": "2026-11-23", "toDate": "2026-11-22", "topN": "10"},
+            {"fromDate": "2026-11-01", "toDate": "2026-11-22", "topN": "0"},
+            {"fromDate": "2026-11-01", "toDate": "2026-11-22", "topN": "101"},
+            {"fromDate": "2026-11-01", "toDate": "2026-11-22", "topN": "1.5"},
+            {"fromDate": "2026-11-1", "toDate": "2026-11-22", "topN": "10"},
+            {"toDate": "2026-11-22", "topN": "10"},
         ):
             with self.subTest(query=query):
-                filters, error = web_app.parse_report_filters("top_sales", query)
+                filters, error = web_app.parse_report_filters(
+                    self.report("top-sales"), query
+                )
                 self.assertIsNone(filters)
                 self.assertIsNotNone(error)
 
-    def test_employee_job_history_allows_initial_options_load(self):
-        filters, error = web_app.parse_report_filters("employee_job_history", {})
-        self.assertIsNone(error)
-        self.assertIsNone(filters["employee_no"])
+    def test_employee_job_history_requires_an_employee(self):
+        # The employee picker loads from
+        # /api/reports/employee-job-history/options, so running the report
+        # itself needs a chosen employee.
+        report = self.report("employee-job-history")
+        filters, error = web_app.parse_report_filters(report, {})
+        self.assertIsNone(filters)
+        self.assertIsNotNone(error)
 
         filters, error = web_app.parse_report_filters(
-            "employee_job_history", {"employeeNo": "E0001"}
+            report, {"employeeNo": " E0001 "}
         )
         self.assertIsNone(error)
-        self.assertEqual(filters["employee_no"], "E0001")
+        self.assertEqual(filters, {"employeeNo": "E0001"})
+
+    def test_reports_without_filters_accept_any_query(self):
+        filters, error = web_app.parse_report_filters(
+            self.report("product-master-list"), {"topN": "abc"}
+        )
+        self.assertIsNone(error)
+        self.assertEqual(filters, {})
 
     def test_report_specific_right_does_not_grant_module_view(self):
         permissions = web_app.rights_to_permissions(

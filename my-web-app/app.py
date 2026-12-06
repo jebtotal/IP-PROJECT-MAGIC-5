@@ -121,6 +121,54 @@ def handle_upstream_timeout(_error):
     return render_template("service_unavailable.html"), 503, {"Retry-After": "3"}
 
 
+@app.errorhandler(HTTPException)
+def handle_api_http_error(error):
+    # Redirects (3xx) keep their normal response; only errors become JSON.
+    if request.path.startswith("/api/") and error.code and error.code >= 400:
+        return jsonify(error=error.description), error.code
+    return error.get_response()
+
+
+def temporary_service_error(message):
+    if request.path.startswith("/api/"):
+        return jsonify(error=message), 503, {"Retry-After": "3"}
+    return render_template("service_unavailable.html"), 503, {"Retry-After": "3"}
+
+
+@app.errorhandler(AuthRetryableError)
+def handle_temporary_auth_error(_error):
+    app.logger.warning("Supabase Auth is temporarily unavailable", exc_info=True)
+    return temporary_service_error(
+        "The sign-in service is temporarily unavailable. Your session has not "
+        "been cleared; please try again shortly."
+    )
+
+
+@app.errorhandler(httpx.HTTPError)
+def handle_temporary_supabase_http_error(_error):
+    app.logger.warning("A Supabase HTTP request failed temporarily", exc_info=True)
+    return temporary_service_error(
+        "A required service is temporarily unavailable. Your session has not "
+        "been cleared; please try again shortly."
+    )
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(error):
+    if isinstance(error, HTTPException):
+        return handle_api_http_error(error)
+    if request.path.startswith("/api/"):
+        app.logger.exception(
+            "Unhandled API request failed: %s %s", request.method, request.path
+        )
+        return jsonify(
+            error="The server could not complete this request. Try again, and "
+            "contact an administrator if it continues."
+        ), 500
+    app.logger.exception("Unhandled server request failed")
+    return InternalServerError().get_response()
+
+
 RIGHTS_MODULES = (
     "Customer",
     "Product",
@@ -843,6 +891,63 @@ def module_cards(permissions):
     ]
 
 
+def get_dashboard_stats(client, permissions):
+    stats = {
+        "customers": 0,
+        "products": 0,
+        "open_orders": 0,
+        "revenue": Decimal("0"),
+    }
+
+    if has_permission(permissions, "Customer", "view"):
+        try:
+            customers = client.table("customer_active").select("custno").execute().data or []
+            stats["customers"] = len(customers)
+        except (APIError, httpx.HTTPError, KeyError, TypeError):
+            app.logger.exception("Customer dashboard statistics could not be loaded")
+
+    if has_permission(permissions, "Product", "view"):
+        try:
+            products = client.table("product_active").select("prodcode").execute().data or []
+            stats["products"] = len(products)
+        except (APIError, httpx.HTTPError, KeyError, TypeError):
+            app.logger.exception("Product dashboard statistics could not be loaded")
+
+    if has_permission(permissions, "Sales", "view"):
+        try:
+            sales = client.table("sales_active").select("transno,salesdate").execute().data or []
+            balances = client.table("v_sale_payment_balance").select(
+                "transno,total_amount,status"
+            ).execute().data or []
+            balance_map = {
+                row["transno"]: row
+                for row in balances
+                if isinstance(row, Mapping)
+            }
+            stats["open_orders"] = sum(
+                1
+                for row in sales
+                if str(balance_map.get(row["transno"], {}).get("status", "")).lower() in {
+                    "unpaid",
+                    "partial",
+                }
+            )
+
+            total_revenue = Decimal("0")
+            for sale in sales:
+                try:
+                    total_revenue += Decimal(
+                        str(balance_map.get(sale["transno"], {}).get("total_amount", "0"))
+                    )
+                except (InvalidOperation, KeyError, TypeError):
+                    continue
+            stats["revenue"] = total_revenue
+        except (APIError, httpx.HTTPError, KeyError, TypeError):
+            app.logger.exception("Sales dashboard statistics could not be loaded")
+
+    return stats
+
+
 def must_set_password(user):
     metadata = user.user_metadata or {}
     return metadata.get("must_set_password") is True
@@ -877,6 +982,7 @@ def index():
         module_cards=module_cards(permissions),
         sidebar_modules=module_cards(permissions),
         permission_error=permission_error,
+        dashboard_stats=get_dashboard_stats(client, permissions),
     )
 
 
@@ -1604,148 +1710,6 @@ def get_record_actions(client, profile, config, permissions):
     }
 
 
-def parse_sale_header(payload):
-    if not isinstance(payload, Mapping) or set(payload) != {
-        "salesDate", "customerNo", "employeeNo"
-    }:
-        return None, "Enter a sale date, customer, and salesperson."
-    sale_date = payload.get("salesDate")
-    if not isinstance(sale_date, str):
-        return None, "Enter a valid sale date."
-    try:
-        parsed_date = date.fromisoformat(sale_date)
-    except ValueError:
-        return None, "Enter a valid sale date."
-    if parsed_date.isoformat() != sale_date:
-        return None, "Enter a valid sale date."
-    customer_no = payload.get("customerNo")
-    employee_no = payload.get("employeeNo")
-    if not isinstance(customer_no, str) or not customer_no.strip() or len(customer_no.strip()) > 5:
-        return None, "Choose a valid customer."
-    if not isinstance(employee_no, str) or not employee_no.strip() or len(employee_no.strip()) > 5:
-        return None, "Choose a valid salesperson."
-    return {
-        "salesdate": parsed_date.isoformat(),
-        "custno": customer_no.strip(),
-        "empno": employee_no.strip(),
-    }, None
-
-
-def parse_sale_detail(payload):
-    expected_fields = {"productCode", "quantity"}
-    if not isinstance(payload, Mapping) or set(payload) != expected_fields:
-        return None, "Enter a product and quantity."
-    product_code = payload.get("productCode")
-    if (
-        not isinstance(product_code, str)
-        or not product_code.strip()
-        or len(product_code.strip()) > 6
-    ):
-        return None, "Choose a valid product."
-    quantity = payload.get("quantity")
-    if not isinstance(quantity, (str, int, float, Decimal)) or isinstance(quantity, bool):
-        return None, "Enter a valid quantity."
-    try:
-        parsed_quantity = Decimal(str(quantity))
-    except InvalidOperation:
-        return None, "Enter a valid quantity."
-    if (
-        not parsed_quantity.is_finite()
-        or parsed_quantity <= 0
-        or parsed_quantity.as_tuple().exponent < -2
-        or parsed_quantity >= Decimal("100000000")
-    ):
-        return None, (
-            "Quantity must be greater than zero, fit within eight integer digits, "
-            "and have at most two decimal places."
-        )
-    return {
-        "product_code": product_code.strip(),
-        "quantity": format(parsed_quantity, "f"),
-    }, None
-
-
-def parse_sale_payment(payload):
-    if not isinstance(payload, Mapping) or set(payload) != {"paymentDate", "amount"}:
-        return None, "Enter a payment date and amount."
-    payment_date = payload.get("paymentDate")
-    if not isinstance(payment_date, str):
-        return None, "Enter a valid payment date."
-    try:
-        parsed_date = date.fromisoformat(payment_date)
-    except ValueError:
-        return None, "Enter a valid payment date."
-    if parsed_date.isoformat() != payment_date:
-        return None, "Enter a valid payment date."
-
-    amount = payload.get("amount")
-    if not isinstance(amount, (str, int, float, Decimal)) or isinstance(amount, bool):
-        return None, "Enter a valid payment amount."
-    try:
-        parsed_amount = Decimal(str(amount))
-    except InvalidOperation:
-        return None, "Enter a valid payment amount."
-    if (
-        not parsed_amount.is_finite()
-        or parsed_amount <= 0
-        or parsed_amount.as_tuple().exponent < -2
-        or parsed_amount >= Decimal("100000000")
-    ):
-        return None, (
-            "Payment must be greater than zero, fit within eight integer digits, "
-            "and have at most two decimal places."
-        )
-    return {
-        "payment_date": parsed_date.isoformat(),
-        "amount": format(parsed_amount, "f"),
-    }, None
-
-
-def sales_detail_error_response(error):
-    if isinstance(error, APIError):
-        if error.code == "42501":
-            return jsonify(error="You do not have permission for this Sales Detail action."), 403
-        if error.code == "22023":
-            message = str(error).lower()
-            if "price" in message:
-                return jsonify(error="No active price is available for this product on the sale date."), 400
-            return jsonify(error="Choose an active product and enter a valid quantity."), 400
-        if error.code == "23505":
-            return jsonify(error="This product is already on the sale. Edit its existing line instead."), 409
-        if error.code == "P0002":
-            return jsonify(error="The sale or line item is no longer active."), 404
-    return record_error_response(error, {"name": "Sales detail"})
-
-
-def sales_payment_error_response(error):
-    if isinstance(error, APIError):
-        if error.code == "42501":
-            return jsonify(error="Sales View and Add permissions are required to record a payment."), 403
-        if error.code == "22023":
-            return jsonify(error="Enter a valid payment date and amount for an active sale."), 400
-        if error.code == "P0002":
-            return jsonify(error="The active sale could not be found."), 404
-        if error.code == "P0001" and "receipt number" in str(error).lower():
-            return jsonify(error="A receipt number could not be allocated. Contact an administrator."), 503
-    return record_error_response(error, {"name": "Sales payment"})
-
-
-def sales_status_error_response(error, action):
-    if isinstance(error, APIError):
-        if error.code == "42501":
-            message = (
-                "Only administrators with Sales Delete permission can restore a sale."
-                if action == "restore"
-                else "Sales Delete permission is required."
-            )
-            return jsonify(error=message), 403
-        if error.code == "P0002":
-            return jsonify(error=f"The sale could not be {action}d because its status changed."), 404
-        if error.code == "22023":
-            return jsonify(error="A valid transaction number is required."), 400
-    return record_error_response(error, {"name": "Sales"})
-
-
 def record_error_response(error, config):
     app.logger.exception("Record request could not be completed")
     if isinstance(error, APIError):
@@ -2443,380 +2407,6 @@ def api_list_records(module_slug):
         is_admin=is_admin,
         actions=response_actions,
     )
-
-
-@app.get("/api/sales/options")
-def api_sales_options():
-    client, _profile, _config, _actions, error = get_record_access("sales", "view")
-    if error:
-        return error
-    try:
-        response = client.rpc("hope_sales_form_options").execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return record_error_response(error, {"name": "Sales"})
-    options = response.data
-    if not isinstance(options, Mapping):
-        app.logger.error("Sales form options RPC returned an invalid response")
-        return jsonify(error="Sales form choices could not be loaded."), 502
-    return jsonify(
-        customers=options.get("customers", []),
-        salespeople=options.get("salespeople", []),
-    )
-
-
-def api_run_report(report_slug):
-    client, _profile, _report, error = get_report_access(report_slug)
-    if error:
-        return error
-    filters, validation_error = parse_report_filters(report_slug, request.args)
-    if validation_error:
-        return jsonify(error=validation_error), 400
-    try:
-        response = client.rpc(
-            "hope_run_report",
-            {
-                "p_report": report_slug,
-                "p_start_date": filters["start_date"],
-                "p_end_date": filters["end_date"],
-                "p_top_n": filters["top_n"],
-                "p_empno": filters["employee_no"],
-            },
-        ).execute()
-    except APIError as error:
-        if error.code == "42501":
-            return jsonify(error="You do not have permission to view this report."), 403
-        if error.code == "P0002":
-            return jsonify(error="Choose an active employee."), 404
-        return record_error_response(error, {"name": "Report"})
-    except (httpx.HTTPError, RuntimeError) as error:
-        return record_error_response(error, {"name": "Report"})
-    if not isinstance(response.data, Mapping) or not isinstance(response.data.get("rows"), list):
-        app.logger.error("Report RPC returned an invalid response for %s", report_slug)
-        return jsonify(error="Report data could not be loaded."), 502
-    return jsonify(
-        report=report_slug,
-        title=REPORTS[report_slug]["name"],
-        rows=response.data["rows"],
-        employeeOptions=response.data.get("employeeOptions", []),
-    )
-
-
-def api_list_sales():
-    client, profile, config, actions, error = get_record_access("sales", "view")
-    if error:
-        return error
-    requested_status = request.args.get("status", "active")
-    if requested_status not in {"active", "inactive", "all"}:
-        return jsonify(error="Choose Active, Inactive, or All."), 400
-    is_admin = profile["role"] in {"admin", "superadmin"}
-    status_filter = requested_status if is_admin else "active"
-    fields = config["fields"]
-    business_columns = [field["column"] for field in fields]
-    admin_columns = ", ".join(business_columns + ["is_deleted", "stamp"])
-    try:
-        balance_response = client.rpc("hope_sales_balance_data").execute()
-        active_rows = (
-            client.table("sales_active")
-            .select(", ".join(business_columns))
-            .order("salesdate", desc=True)
-            .execute()
-            .data or []
-        )
-        inactive_rows = []
-        if is_admin:
-            inactive_rows = (
-                client.table("sales")
-                .select(admin_columns)
-                .eq("is_deleted", True)
-                .order("salesdate", desc=True)
-                .execute()
-                .data or []
-            )
-        options_response = client.rpc("hope_sales_form_options").execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return record_error_response(error, config)
-    options = options_response.data
-    if not isinstance(options, Mapping):
-        app.logger.error("Sales form options RPC returned an invalid response")
-        return jsonify(error="Sales list choices could not be loaded."), 502
-    customers = options.get("customers", [])
-    salespeople = options.get("salespeople", [])
-    if not isinstance(customers, list) or not isinstance(salespeople, list):
-        app.logger.error("Sales form options RPC returned invalid customer or salesperson lists")
-        return jsonify(error="Sales list choices could not be loaded."), 502
-    balances = balance_response.data
-    if (
-        not isinstance(balances, Mapping)
-        or not isinstance(balances.get("transactions"), list)
-        or not isinstance(balances.get("customers"), list)
-    ):
-        app.logger.error("Sales balance RPC returned an invalid response")
-        return jsonify(error="Sales balances could not be loaded."), 502
-    transaction_balances = {
-        row.get("transactionNo"): row
-        for row in balances["transactions"]
-        if isinstance(row, Mapping) and isinstance(row.get("transactionNo"), str)
-    }
-    customer_names = {
-        row["customerNo"]: row.get("customerName")
-        for row in customers
-    }
-    salesperson_names = {
-        row["employeeNo"]: row.get("fullName")
-        for row in salespeople
-    }
-    counts = {
-        "active": len(active_rows),
-        "inactive": len(inactive_rows),
-        "all": len(active_rows) + len(inactive_rows),
-    }
-    rows = (
-        active_rows if status_filter == "active"
-        else inactive_rows if status_filter == "inactive"
-        else active_rows + inactive_rows
-    )
-    search = request.args.get("search", "").strip().casefold()
-    if search:
-        rows = [
-            row for row in rows
-            if search in str(row.get("transno") or "").casefold()
-            or search in str(row.get("salesdate") or "").casefold()
-            or search in str(customer_names.get(row.get("custno")) or "").casefold()
-            or search in str(salesperson_names.get(row.get("empno")) or "").casefold()
-            or search in str(row.get("custno") or "").casefold()
-            or search in str(row.get("empno") or "").casefold()
-        ]
-    records = []
-    for row in rows:
-        record = record_response_record(row, config, is_admin)
-        record["customerName"] = customer_names.get(row.get("custno"))
-        record["salespersonName"] = salesperson_names.get(row.get("empno"))
-        balance = transaction_balances.get(row.get("transno"))
-        record["totalAmount"] = balance.get("totalAmount") if balance else None
-        record["totalPaid"] = balance.get("totalPaid") if balance else None
-        record["balance"] = balance.get("balance") if balance else None
-        record["paymentStatus"] = balance.get("status") if balance else None
-        records.append(record)
-    return jsonify(
-        records=records,
-        customerBalances=balances["customers"],
-        customers=customers,
-        salespeople=salespeople,
-        counts=counts if is_admin else None,
-        is_admin=is_admin,
-        actions={
-            "create": actions["create"],
-            "delete": actions["delete"],
-            "restore": is_admin and actions["delete"],
-            "saleDetails": options.get("saleDetailActions"),
-        },
-    )
-
-
-def api_delete_sale(trans_no):
-    client, _profile, _config, _actions, error = get_record_access("sales", "delete")
-    if error:
-        return error
-    try:
-        client.rpc("hope_set_sale_deleted", {
-            "p_transno": trans_no,
-            "p_is_deleted": True,
-        }).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_status_error_response(error, "delete")
-    return jsonify(message=f"Sale {trans_no} moved to Inactive.")
-
-
-def api_restore_sale(trans_no):
-    client, profile, _config, _actions, error = get_record_access("sales", "delete")
-    if error:
-        return error
-    if profile["role"] not in {"admin", "superadmin"}:
-        return jsonify(error="Only administrators can restore inactive sales."), 403
-    try:
-        client.rpc("hope_set_sale_deleted", {
-            "p_transno": trans_no,
-            "p_is_deleted": False,
-        }).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_status_error_response(error, "restore")
-    return jsonify(message=f"Sale {trans_no} restored.")
-
-
-def api_create_sale():
-    client, _profile, _config, _actions, error = get_record_access("sales", "create")
-    if error:
-        return error
-    values, validation_error = parse_sale_header(get_user_payload())
-    if validation_error:
-        return jsonify(error=validation_error), 400
-    try:
-        response = client.rpc(
-            "hope_create_sale",
-            {
-                "p_salesdate": values["salesdate"],
-                "p_custno": values["custno"],
-                "p_empno": values["empno"],
-            },
-        ).execute()
-    except APIError as error:
-        if error.code == "42501":
-            return jsonify(error="Sales Add permission is required."), 403
-        if error.code == "22023":
-            return jsonify(error="Choose an active customer and salesperson."), 400
-        if error.code == "P0001" and "transaction number" in str(error).lower():
-            return jsonify(error="A transaction number could not be allocated. Contact an administrator."), 503
-        return record_error_response(error, {"name": "Sales"})
-    except (httpx.HTTPError, RuntimeError) as error:
-        return record_error_response(error, {"name": "Sales"})
-    data = response.data
-    transaction_no = (
-        data[0].get("transno")
-        if isinstance(data, list) and data and isinstance(data[0], Mapping)
-        else data.get("transno")
-        if isinstance(data, Mapping)
-        else data
-        if isinstance(data, str)
-        else None
-    )
-    if not isinstance(transaction_no, str):
-        app.logger.error("Sale creation RPC returned no transaction number")
-        return jsonify(error="Sale could not be created."), 502
-    return jsonify(
-        message=f"Sale {transaction_no} created.",
-        transactionNo=transaction_no,
-    ), 201
-
-
-def api_sale_details(trans_no):
-    client, _profile, _config, _actions, error = get_record_access("sales", "view")
-    if error:
-        return error
-    try:
-        response = client.rpc(
-            "hope_sales_details_data",
-            {"p_transno": trans_no},
-        ).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_detail_error_response(error)
-    if not isinstance(response.data, Mapping):
-        app.logger.error("Sales detail data RPC returned an invalid response")
-        return jsonify(error="Sale details could not be loaded."), 502
-    return jsonify(response.data)
-
-
-def api_add_sale_detail(trans_no):
-    client, _profile, _config, _actions, error = get_record_access("sales", "view")
-    if error:
-        return error
-    values, validation_error = parse_sale_detail(get_user_payload())
-    if validation_error:
-        return jsonify(error=validation_error), 400
-    try:
-        client.rpc(
-            "hope_add_sale_detail",
-            {
-                "p_transno": trans_no,
-                "p_product_code": values["product_code"],
-                "p_quantity": values["quantity"],
-            },
-        ).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_detail_error_response(error)
-    return jsonify(message="Sale line added."), 201
-
-
-def api_edit_sale_detail(trans_no, product_code):
-    client, _profile, _config, _actions, error = get_record_access("sales", "view")
-    if error:
-        return error
-    values, validation_error = parse_sale_detail(get_user_payload())
-    if validation_error:
-        return jsonify(error=validation_error), 400
-    try:
-        client.rpc(
-            "hope_edit_sale_detail",
-            {
-                "p_transno": trans_no,
-                "p_old_product_code": product_code,
-                "p_product_code": values["product_code"],
-                "p_quantity": values["quantity"],
-            },
-        ).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_detail_error_response(error)
-    return jsonify(message="Sale line updated.")
-
-
-def api_delete_sale_detail(trans_no, product_code):
-    client, _profile, _config, _actions, error = get_record_access("sales", "view")
-    if error:
-        return error
-    try:
-        client.rpc(
-            "hope_delete_sale_detail",
-            {
-                "p_transno": trans_no,
-                "p_product_code": product_code,
-            },
-        ).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_detail_error_response(error)
-    return jsonify(message="Sale line deleted.")
-
-
-def api_sale_payments(trans_no):
-    client, _profile, _config, _actions, error = get_record_access("sales", "view")
-    if error:
-        return error
-    try:
-        response = client.rpc(
-            "hope_sales_payments_data",
-            {"p_transno": trans_no},
-        ).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_payment_error_response(error)
-    if not isinstance(response.data, Mapping):
-        app.logger.error("Sales payment data RPC returned an invalid response")
-        return jsonify(error="Sale payments could not be loaded."), 502
-    return jsonify(response.data)
-
-
-def api_add_sale_payment(trans_no):
-    client, _profile, _config, _actions, error = get_record_access("sales", "create")
-    if error:
-        return error
-    values, validation_error = parse_sale_payment(get_user_payload())
-    if validation_error:
-        return jsonify(error=validation_error), 400
-    try:
-        response = client.rpc(
-            "hope_create_sale_payment",
-            {
-                "p_transno": trans_no,
-                "p_paydate": values["payment_date"],
-                "p_amount": values["amount"],
-            },
-        ).execute()
-    except (APIError, httpx.HTTPError, RuntimeError) as error:
-        return sales_payment_error_response(error)
-    data = response.data
-    receipt_no = (
-        data[0].get("orno")
-        if isinstance(data, list) and data and isinstance(data[0], Mapping)
-        else data.get("orno")
-        if isinstance(data, Mapping)
-        else data
-        if isinstance(data, str)
-        else None
-    )
-    if not isinstance(receipt_no, str):
-        app.logger.error("Sale payment RPC returned no receipt number")
-        return jsonify(error="Payment could not be recorded."), 502
-    return jsonify(
-        message=f"Payment recorded as {receipt_no}.",
-        receiptNo=receipt_no,
-    ), 201
 
 
 @app.post("/api/records/<module_slug>")
