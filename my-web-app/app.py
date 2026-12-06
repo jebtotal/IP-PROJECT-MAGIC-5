@@ -891,6 +891,63 @@ def module_cards(permissions):
     ]
 
 
+def get_dashboard_stats(client, permissions):
+    stats = {
+        "customers": 0,
+        "products": 0,
+        "open_orders": 0,
+        "revenue": Decimal("0"),
+    }
+
+    if has_permission(permissions, "Customer", "view"):
+        try:
+            customers = client.table("customer_active").select("custno").execute().data or []
+            stats["customers"] = len(customers)
+        except (APIError, httpx.HTTPError, KeyError, TypeError):
+            app.logger.exception("Customer dashboard statistics could not be loaded")
+
+    if has_permission(permissions, "Product", "view"):
+        try:
+            products = client.table("product_active").select("prodcode").execute().data or []
+            stats["products"] = len(products)
+        except (APIError, httpx.HTTPError, KeyError, TypeError):
+            app.logger.exception("Product dashboard statistics could not be loaded")
+
+    if has_permission(permissions, "Sales", "view"):
+        try:
+            sales = client.table("sales_active").select("transno,salesdate").execute().data or []
+            balances = client.table("v_sale_payment_balance").select(
+                "transno,total_amount,status"
+            ).execute().data or []
+            balance_map = {
+                row["transno"]: row
+                for row in balances
+                if isinstance(row, Mapping)
+            }
+            stats["open_orders"] = sum(
+                1
+                for row in sales
+                if str(balance_map.get(row["transno"], {}).get("status", "")).lower() in {
+                    "unpaid",
+                    "partial",
+                }
+            )
+
+            total_revenue = Decimal("0")
+            for sale in sales:
+                try:
+                    total_revenue += Decimal(
+                        str(balance_map.get(sale["transno"], {}).get("total_amount", "0"))
+                    )
+                except (InvalidOperation, KeyError, TypeError):
+                    continue
+            stats["revenue"] = total_revenue
+        except (APIError, httpx.HTTPError, KeyError, TypeError):
+            app.logger.exception("Sales dashboard statistics could not be loaded")
+
+    return stats
+
+
 def must_set_password(user):
     metadata = user.user_metadata or {}
     return metadata.get("must_set_password") is True
@@ -925,6 +982,7 @@ def index():
         module_cards=module_cards(permissions),
         sidebar_modules=module_cards(permissions),
         permission_error=permission_error,
+        dashboard_stats=get_dashboard_stats(client, permissions),
     )
 
 

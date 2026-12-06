@@ -20,6 +20,28 @@
   {% if permission_error %}
     <p class="notice" role="alert">{{ permission_error }}</p>
   {% endif %}
+  <section class="dashboard-stats" aria-label="Workspace statistics">
+    <article class="stat-card glass-panel">
+      <span class="stat-label">Total Customers</span>
+      <strong class="stat-value">{{ "{:,}".format(dashboard_stats.customers) }}</strong>
+      <small class="stat-caption"><i class="fa-solid fa-arrow-trend-up" aria-hidden="true"></i> Active records</small>
+    </article>
+    <article class="stat-card glass-panel">
+      <span class="stat-label">Products</span>
+      <strong class="stat-value">{{ "{:,}".format(dashboard_stats.products) }}</strong>
+      <small class="stat-caption"><i class="fa-solid fa-box" aria-hidden="true"></i> Active catalog</small>
+    </article>
+    <article class="stat-card glass-panel">
+      <span class="stat-label">Open Orders</span>
+      <strong class="stat-value">{{ "{:,}".format(dashboard_stats.open_orders) }}</strong>
+      <small class="stat-caption"><i class="fa-solid fa-clock" aria-hidden="true"></i> Awaiting payment</small>
+    </article>
+    <article class="stat-card glass-panel">
+      <span class="stat-label">Revenue</span>
+      <strong class="stat-value">${{ "{:,.2f}".format(dashboard_stats.revenue) }}</strong>
+      <small class="stat-caption"><i class="fa-solid fa-chart-line" aria-hidden="true"></i> Total sales</small>
+    </article>
+  </section>
   <section class="module-grid" aria-label="Modules available to your account">
     {% for module in module_cards %}
       <a class="module-tile glass-panel glow-hover" data-module="{{ module.slug }}" href="{{ '/' ~ module.slug }}">
