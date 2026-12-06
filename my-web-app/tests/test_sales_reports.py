@@ -272,6 +272,7 @@ class SalesReportsTests(unittest.TestCase):
             patch.object(
                 app, "report_rights_for_user", return_value=granted_reports
             ),
+            patch.object(app, "earliest_sale_date", return_value="2010-06-27"),
         ):
             test_client = app.app.test_client()
             sales_response = test_client.get("/sales")
@@ -285,6 +286,41 @@ class SalesReportsTests(unittest.TestCase):
         self.assertNotIn(b"Top Customers", reports_response.data)
         self.assertEqual(report_response.status_code, 200)
         self.assertIn(b"Run Report", report_response.data)
+        self.assertIn(b'defaultFromDate: "2010-06-27"', report_response.data)
+
+    def test_report_page_loads_without_service_role_key(self):
+        profile = {
+            "id": "user-1",
+            "email": "user@example.test",
+            "full_name": "Test User",
+            "role": "user",
+            "status": "approved",
+        }
+        permissions = app.empty_permissions()
+        permissions["Reports"]["view"] = True
+
+        with (
+            patch.object(app, "get_authenticated_client", return_value=SimpleNamespace()),
+            patch.object(app, "get_current_profile", return_value=profile),
+            patch.object(app, "profile_is_active", return_value=True),
+            patch.object(app, "get_permissions_for_user", return_value=permissions),
+            patch.object(
+                app, "report_rights_for_user",
+                return_value={"reports.topSales.view"},
+            ),
+            patch.object(
+                app, "get_admin_client",
+                side_effect=RuntimeError(
+                    "SUPABASE_SERVICE_ROLE_KEY must be set for administration"
+                ),
+            ),
+            self.assertLogs(app.app.logger, level="ERROR"),
+        ):
+            response = app.app.test_client().get("/reports/top-sales")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Run Report", response.data)
+        self.assertIn(b"defaultFromDate: null", response.data)
 
     def test_report_page_redirects_users_who_must_set_a_password(self):
         test_client = app.app.test_client()
