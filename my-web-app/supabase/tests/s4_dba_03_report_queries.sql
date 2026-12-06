@@ -1,4 +1,4 @@
--- Run after 20261122000900_s4_dba_03_report_queries.sql.
+-- Run after 20261122000950_s4_dba_03_report_queries.sql.
 -- Execute in a scratch/copy database as a database owner; all fixtures roll back.
 BEGIN;
 SET LOCAL search_path = public, pg_temp;

@@ -1,4 +1,4 @@
--- Run after 20261122000800_s4_dba_01_02_sales_balance_views.sql.
+-- Run after 20261122000850_s4_dba_01_02_sales_balance_views.sql.
 -- Execute in a scratch/copy database as a database owner; all fixtures roll back.
 BEGIN;
 SET LOCAL search_path = public, pg_temp;

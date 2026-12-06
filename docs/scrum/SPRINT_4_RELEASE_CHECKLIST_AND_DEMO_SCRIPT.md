@@ -34,7 +34,7 @@ flows are verified on the exact candidate build.
 ### Database and configuration
 
 - [ ] Have the DB Admin confirm the target Supabase project, schema state, migration order, and compatibility before applying database changes.
-- [ ] Confirm the relevant migration and test assets are present: [sales/balance migration](../../my-web-app/supabase/migrations/20261122000800_s4_dba_01_02_sales_balance_views.sql) and [sales/balance SQL test](../../my-web-app/supabase/tests/s4_dba_01_02_sales_balance_views.sql).
+- [ ] Confirm the relevant migration and test assets are present: [sales/balance migration](../../my-web-app/supabase/migrations/20261122000850_s4_dba_01_02_sales_balance_views.sql) and [sales/balance SQL test](../../my-web-app/supabase/tests/s4_dba_01_02_sales_balance_views.sql).
 - [ ] Apply reviewed migrations through the team's approved process and retain the result. The [application setup guide](../../my-web-app/README.md) states that this repository has no automated migration runner.
 - [ ] Run the sales/balance SQL test only against a scratch or copied database as instructed by the script; record its output. Do not treat the rollback-only test fixtures as demo data.
 - [ ] Confirm a protected pre-release backup and a reviewed recovery/rollback procedure. If using the repository backup scripts, verify restore only against a separate, pre-created target; never restore over the shared team database.
