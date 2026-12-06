@@ -211,7 +211,7 @@ The HOPE schema is split into timestamp-ordered migrations:
   blocks, ignored archived children, linked-profile blocks, and restore
   behavior. The test rolls back all fixtures and the temporary profile link.
 
-- `20261122000400_s2_dba_01_customer_product_active.sql` reasserts the
+- `20261122000450_s2_dba_01_customer_product_active.sql` reasserts the
   app-consumed `customer_active` and `product_active` views with
   `security_invoker = true`; both expose the base-table columns but return
   only rows where `is_deleted = false`. These names match `RECORD_MODULES` in
@@ -373,7 +373,7 @@ The HOPE schema is split into timestamp-ordered migrations:
   and Sales Add; the existing balance calculation supports partial and excess
   payments. Payment amount and date are validated, and payment history shows
   the updated total, paid amount, balance, and receipt list. Apply after
-  `20261122000800_s4_dba_01_02_sales_balance_views.sql`,
+  `20261122000850_s4_dba_01_02_sales_balance_views.sql`,
   `20261122000900_s4_bld_01_sales_header.sql`, and
   `20261122001000_s4_bld_02_sales_details.sql`.
 - `20261122001200_s4_bld_04_reports.sql` installs the individual report rights
@@ -383,7 +383,7 @@ The HOPE schema is split into timestamp-ordered migrations:
   and Top N from 1 to 100. Employee Job History requires an employee selection
   and includes salary only for users with that report's right. Apply after the
   S1 report-rights catalogue seed, employee-current and price-as-of migrations,
-  and `20261122000800_s4_dba_01_02_sales_balance_views.sql`.
+  and `20261122000850_s4_dba_01_02_sales_balance_views.sql`.
   Each report right is assigned independently in User Management, in addition
   to Reports View. Print / Save as PDF uses the browser print dialog.
 - `20261122001300_s4_bld_05_sales_balances_soft_delete.sql` exposes the

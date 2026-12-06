@@ -1,4 +1,4 @@
--- Run after 20261122000400_s2_dba_01_customer_product_active.sql.
+-- Run after 20261122000450_s2_dba_01_customer_product_active.sql.
 -- Use only a scratch/copy database as an approved admin/superadmin.
 BEGIN;
 SET LOCAL search_path = public, pg_temp;
