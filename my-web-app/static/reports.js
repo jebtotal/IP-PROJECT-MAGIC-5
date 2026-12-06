@@ -8,6 +8,7 @@ const printButton = document.querySelector("#report-print");
 const pdfButton = document.querySelector("#report-pdf");
 let hasResults = false;
 const currencyFields = new Set(["totalSales", "currentPrice", "salary", "totalAmount"]);
+const pesoFormat = new Intl.NumberFormat("en-PH", {style: "currency", currency: "PHP"});
 
 async function request(url) {
   const response = await fetch(url);
@@ -25,16 +26,28 @@ function localDate(value) {
 
 function setupFilters() {
   if (config.filters.includes("dates")) {
+    // Start at the first sale on record (falls back to Jan 1 of this year) so
+    // the report opens with data instead of an empty current month.
     const today = new Date();
-    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-    document.querySelector("#report-from-date").value = localDate(monthStart);
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(config.defaultFromDate || "")
+      ? config.defaultFromDate
+      : localDate(new Date(today.getFullYear(), 0, 1));
+    document.querySelector("#report-from-date").value = fromDate;
     document.querySelector("#report-to-date").value = localDate(today);
   }
-  if (config.filters.includes("employee")) loadEmployees();
+  if (config.filters.includes("employee")) {
+    loadEmployees();
+  } else {
+    runReport();
+  }
 }
 
 async function loadEmployees() {
   const select = document.querySelector("#report-employee");
+  const firstOption = select.options[0];
+  const placeholder = firstOption?.textContent;
+  if (firstOption) firstOption.textContent = "Loading employees…";
+  select.disabled = true;
   try {
     const result = await request("/api/reports/employee-job-history/options");
     for (const employee of result.employees) {
@@ -45,6 +58,9 @@ async function loadEmployees() {
     }
   } catch (error) {
     reportMessage.textContent = error instanceof Error ? error.message : "Employees could not be loaded.";
+  } finally {
+    if (firstOption) firstOption.textContent = placeholder;
+    select.disabled = false;
   }
 }
 
@@ -67,7 +83,7 @@ function renderReport(columns, rows) {
       if (currencyFields.has(column.key) && value !== null && value !== undefined && value !== "—") {
         const amount = Number(value);
         cell.textContent = Number.isFinite(amount)
-          ? `$${amount.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
+          ? pesoFormat.format(amount)
           : value;
       } else {
         cell.textContent = value ?? "—";
@@ -82,6 +98,7 @@ async function runReport(event) {
   if (event) event.preventDefault();
   reportMessage.textContent = "";
   runButton.disabled = true;
+  const finishLoading = window.showTableLoading?.(reportBody, "Running report…") || (() => {});
   const params = new URLSearchParams(new FormData(filterForm));
   try {
     const result = await request(`/api/reports/${encodeURIComponent(config.slug)}?${params}`);
@@ -100,6 +117,7 @@ async function runReport(event) {
     printButton.disabled = true;
     pdfButton.disabled = true;
   } finally {
+    finishLoading();
     runButton.disabled = false;
   }
 }

@@ -6,10 +6,11 @@
     window.reportConfig = {
       slug: {{ report.slug|tojson }},
       name: {{ report.name|tojson }},
-      filters: {{ report.filters|tojson }}
+      filters: {{ report.filters|tojson }},
+      defaultFromDate: {{ default_from_date|tojson }}
     };
   </script>
-  <script src="{{ url_for('static', filename='reports.js', v='1') }}" defer></script>
+  <script src="{{ url_for('static', filename='reports.js', v='2') }}" defer></script>
 {% endblock %}
 
 {% block content %}
