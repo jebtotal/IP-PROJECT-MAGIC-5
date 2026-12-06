@@ -18,16 +18,20 @@ import app as web_app
 
 
 class GoogleOAuthTests(unittest.TestCase):
-    def test_google_sign_in_is_available_from_login_page_and_landing_dialog(self):
+    def test_google_sign_in_is_available_from_login_and_registration(self):
         test_client = web_app.app.test_client()
 
         login_page = test_client.get("/login")
+        register_page = test_client.get("/register")
         landing_page = test_client.get("/")
 
         self.assertIn(b"Continue with Google", login_page.data)
         self.assertIn(b'href="/auth/google"', login_page.data)
-        self.assertIn(b"Continue with Google", landing_page.data)
-        self.assertIn(b'href="/auth/google"', landing_page.data)
+        self.assertIn(b"Continue with Google", register_page.data)
+        self.assertIn(b'href="/auth/google"', register_page.data)
+        # The landing page holds both the sign-in and the registration dialog.
+        self.assertEqual(landing_page.data.count(b"Continue with Google"), 2)
+        self.assertEqual(landing_page.data.count(b'href="/auth/google"'), 2)
 
     def test_google_login_starts_pkce_flow_and_stores_verifier(self):
         with web_app.app.test_client() as client:
