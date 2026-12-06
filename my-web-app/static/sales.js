@@ -70,7 +70,7 @@ function button(container, label, handler, danger = false) {
 function money(value) {
   const number = Number(value);
   return Number.isFinite(number)
-    ? new Intl.NumberFormat("en-PH", {style: "currency", currency: "PHP"}).format(number)
+    ? new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"}).format(number)
     : "—";
 }
 

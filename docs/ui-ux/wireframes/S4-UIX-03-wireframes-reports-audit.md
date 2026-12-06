@@ -62,7 +62,7 @@ Low-fidelity, grayscale structure-only wireframes based on `PentadERP_index (FIN
 
 1. **Header breadcrumb and title.** **Required?** N/A. "Product Master List".
 2. **Table header row.** **Required?** N/A. Columns: Product Code, Description, Unit, Current Unit Price. Uppercase bold `text-[10px] font-bold uppercase tracking-wider` on `gray-50`/`gray-100`.
-3. **Table data rows.** **Required?** N/A. Product Code bold, Description, Unit, Current Unit Price formatted as currency PHP. `[P]` Current price = latest effective date not in the future.
+3. **Table data rows.** **Required?** N/A. Product Code bold, Description, Unit, Current Unit Price formatted as currency USD (`$`, matching the HopeDB demo data). `[P]` Current price = latest effective date not in the future.
 4. **Empty state.** **Required?** N/A. Centered "No records found." `p-6` when no products available.
 5. **Print / Save as PDF button.** **Required?** N/A. Shown per Reports right; prints current table view. `[P]` Base it on reference's `@media print` blocks: visibility `hidden` vs colour reset.
 
@@ -216,7 +216,7 @@ Low-fidelity, grayscale structure-only wireframes based on `PentadERP_index (FIN
 3. **Filter area: End Date.** **Required?** N/A. Date input; pre-filled with `config.today`.
 4. **Filter area: Top N.** **Required?** N/A. Number input `min=1`, `max=100`, `step=1`, required; pre-filled with `10`.
 5. **Table header row.** **Required?** N/A. Columns: Transaction No, Sale Date, Customer, Salesperson, Sales Total. Uppercase bold on `gray-50`/`gray-100`. Transaction No read-only `[P]` auto-numbered read-only.
-6. **Table data rows.** **Required?** N/A. Transaction No read-only/disabled, sale date, customer name (dropdown from active customers), salesperson name (dropdown from active employees), sales total formatted as currency PHP. `[a sale line uses the price on the SALE DATE]`.
+6. **Table data rows.** **Required?** N/A. Transaction No read-only/disabled, sale date, customer name (dropdown from active customers), salesperson name (dropdown from active employees), sales total formatted as currency USD (`$`, matching the HopeDB demo data). `[a sale line uses the price on the SALE DATE]`.
 7. **Empty state.** **Required?** N/A. Centered "No records found." `p-6` when no sales match the date range.
 8. **Print / Save as PDF button.** **Required?** N/A.
 
@@ -251,7 +251,7 @@ Low-fidelity, grayscale structure-only wireframes based on `PentadERP_index (FIN
 3. **Filter area: End Date.** **Required?** N/A. Date input; pre-filled with `config.today`.
 4. **Filter area: Top N.** **Required?** N/A. Number input `min=1`, `max=100`, `step=1`, required; pre-filled with `10`.
 5. **Table header row.** **Required?** N/A. Columns: Product Code, Product, Quantity Sold, Sales Total, Rank. Uppercase bold on `gray-50`/`gray-100`. `[P]` Rank column `[P]` per guide pattern.
-6. **Table data rows.** **Required?** N/A. Product Code bold, product description, quantity sold, sales total formatted as currency PHP, rank number.
+6. **Table data rows.** **Required?** N/A. Product Code bold, product description, quantity sold, sales total formatted as currency USD (`$`, matching the HopeDB demo data), rank number.
 7. **Empty state.** **Required?** N/A. Centered "No records found." `p-6` when no products match.
 8. **Print / Save as PDF button.** **Required?** N/A.
 
@@ -336,7 +336,7 @@ Low-fidelity, grayscale structure-only wireframes based on `PentadERP_index (FIN
 
 1. **Employee picker.** **Required?** N/A. Dropdown of active employees; populated from `/api/employees/options`. `[P]` Employee options from active employees only. `[P]` Shown only when user has View Job History right or when employee is selected.
 2. **Table header row.** **Required?** N/A. Columns: Effective Date, Job Code, Job, Dept Code, Department, Salary. Uppercase bold on `gray-50`/`gray-100`. `[P]` Salary column hidden without View Job History right; shows `—` instead.
-3. **Table data rows - With right.** **Required?** N/A. All columns including salary formatted as currency PHP.
+3. **Table data rows - With right.** **Required?** N/A. All columns including salary formatted as currency USD (`$`, matching the HopeDB demo data).
 4. **Table data rows - Without right.** **Required?** N/A. Salary column shows `—`; Job Code, Job, Dept Code, Department visible.
 5. **Empty state.** **Required?** N/A. Centered "No records found." `p-6` when no job history available.
 6. **Print / Save as PDF button.** **Required?** N/A. Shown per Reports right.

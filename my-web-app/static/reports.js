@@ -8,7 +8,7 @@ const printButton = document.querySelector("#report-print");
 const pdfButton = document.querySelector("#report-pdf");
 let hasResults = false;
 const currencyFields = new Set(["totalSales", "currentPrice", "salary", "totalAmount"]);
-const pesoFormat = new Intl.NumberFormat("en-PH", {style: "currency", currency: "PHP"});
+const currencyFormat = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"});
 
 async function request(url) {
   const response = await fetch(url);
@@ -83,7 +83,7 @@ function renderReport(columns, rows) {
       if (currencyFields.has(column.key) && value !== null && value !== undefined && value !== "—") {
         const amount = Number(value);
         cell.textContent = Number.isFinite(amount)
-          ? pesoFormat.format(amount)
+          ? currencyFormat.format(amount)
           : value;
       } else {
         cell.textContent = value ?? "—";
