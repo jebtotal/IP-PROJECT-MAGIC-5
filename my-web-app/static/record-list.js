@@ -120,6 +120,7 @@ function renderHeader() {
     const heading = document.createElement("th");
     heading.scope = "col";
     heading.textContent = "Current Price";
+    heading.dataset.label = "Current Price";
     row.appendChild(heading);
   }
   if (config.isAdmin) {
