@@ -425,7 +425,8 @@ database administrator for the authoritative SQL if it is not available.
 | `SUPABASE_KEY` | Yes | Supabase publishable key used by the app |
 | `FLASK_SECRET_KEY` | No for local development | Flask session and reset-token signing key; if omitted, a temporary key is generated at startup and sessions do not survive a restart |
 | `SUPABASE_SERVICE_ROLE_KEY` | For reports, Sales reference/price/balance reads, administrator Auth operations, and password recovery | Server-only key; never expose it to the browser |
-| `MAIL_SERVER` | Only for password recovery | SMTP server hostname |
+| `BREVO_API_KEY` | For password recovery on Render's free plan | Sends reset email through Brevo's HTTPS API instead of SMTP |
+| `MAIL_SERVER` | Only for password recovery without `BREVO_API_KEY` | SMTP server hostname |
 | `MAIL_DEFAULT_SENDER` | Only for password recovery unless `MAIL_USERNAME` is set | From address for password reset email |
 | `MAIL_PORT` | No | SMTP port; defaults to `587` |
 | `MAIL_USERNAME` | No | SMTP login and fallback sender address |
@@ -438,8 +439,9 @@ Reports execute read-only queries after checking the user's individual report
 right. Sales uses the service-role client for reference data and read-only
 price/balance views; sale writes still use the authenticated Supabase client.
 Administrator Auth operations also use this key. Password recovery additionally
-requires `MAIL_SERVER` and a sender address (`MAIL_DEFAULT_SENDER` or
-`MAIL_USERNAME`). Keep service-role and SMTP credentials server-side only.
+requires a sender address (`MAIL_DEFAULT_SENDER` or `MAIL_USERNAME`) and either
+`BREVO_API_KEY` or `MAIL_SERVER`. With Brevo, the sender must be verified in the
+Brevo account. Keep service-role, Brevo, and SMTP credentials server-side only.
 Never commit `.env` or put secrets in templates or browser-side code. `.env`
 and other environment files are ignored by Git.
 

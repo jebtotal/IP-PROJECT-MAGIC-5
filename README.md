@@ -67,7 +67,7 @@ Paste the generated value into `FLASK_SECRET_KEY`. Use the Supabase
 **publishable key** for `SUPABASE_KEY`, never the service-role key. The
 server-side `SUPABASE_SERVICE_ROLE_KEY` is also needed for report queries,
 Sales reference/price/balance reads, and certain administrator operations.
-Password recovery additionally needs the `MAIL_*` SMTP settings. Keep all
+Password recovery additionally needs the `MAIL_*` SMTP settings or Brevo. Keep all
 credentials private; never commit `.env` or place secret keys in browser code.
 
 Start the app from `my-web-app`:
@@ -124,7 +124,7 @@ in Supabase, so the hosted site and local copies share the same data.
 1. In Render, choose **New > Blueprint** and enter this repository's public URL,
    or connect GitHub and select the repository. Connecting GitHub may need the
    repository owner's approval.
-2. Enter the Supabase and `MAIL_*` values when Render asks for them. Render
+2. Enter the Supabase and email values when Render asks for them. Render
    generates `FLASK_SECRET_KEY`. Never commit these values.
 3. After the first deploy, add
    `https://<your-app>.onrender.com/auth/google/callback` to the Supabase Auth
@@ -137,8 +137,10 @@ merging to `main` does not update it. After a merge, open `pentaderp` in Render
 and choose **Manual Deploy > Deploy latest commit**. Connecting GitHub to Render
 enables automatic deploys.
 
-Free services sleep when idle, so the first visit can be slow, and they may
-block SMTP ports, which would stop password reset emails.
+Free services sleep when idle, so the first visit can be slow. They also block
+SMTP ports, so password reset emails need `BREVO_API_KEY` (an API key from
+Brevo) and `MAIL_DEFAULT_SENDER` set to a sender verified in Brevo. The other
+`MAIL_*` values can stay empty.
 
 ## Tests
 
