@@ -121,8 +121,9 @@ migrations to the shared database without the database administrator's review.
 [`render.yaml`](./render.yaml) describes the hosted web app. The database stays
 in Supabase, so the hosted site and local copies share the same data.
 
-1. In Render, choose **New > Blueprint** and select this repository. The
-   repository owner may need to approve Render's access.
+1. In Render, choose **New > Blueprint** and enter this repository's public URL,
+   or connect GitHub and select the repository. Connecting GitHub may need the
+   repository owner's approval.
 2. Enter the Supabase and `MAIL_*` values when Render asks for them. Render
    generates `FLASK_SECRET_KEY`. Never commit these values.
 3. After the first deploy, add
@@ -131,9 +132,13 @@ in Supabase, so the hosted site and local copies share the same data.
 4. Check password login, Google sign-in, a regular user's access, reports, and
    password reset on the hosted site.
 
-Merges to `main` redeploy the site. Free services sleep when idle, so the first
-visit can be slow, and they may block SMTP ports, which would stop password
-reset emails.
+The team's site is <https://pentaderp.onrender.com>. It uses the public URL, so
+merging to `main` does not update it. After a merge, open `pentaderp` in Render
+and choose **Manual Deploy > Deploy latest commit**. Connecting GitHub to Render
+enables automatic deploys.
+
+Free services sleep when idle, so the first visit can be slow, and they may
+block SMTP ports, which would stop password reset emails.
 
 ## Tests
 
