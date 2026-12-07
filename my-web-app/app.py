@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email.message import EmailMessage
+from email.utils import parseaddr
+from html import escape
 from urllib.parse import urlencode
 
 import httpx
@@ -617,22 +619,55 @@ def validate_api_csrf_token():
     return None
 
 
+def send_brevo_email(api_key, sender, recipient, subject, text):
+    """Send through Brevo's HTTPS API, for hosts that block SMTP ports."""
+    sender_name, sender_email = parseaddr(sender)
+    try:
+        response = httpx.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={"api-key": api_key, "accept": "application/json"},
+            json={
+                "sender": {"name": sender_name or "PentadERP", "email": sender_email},
+                "to": [{"email": recipient}],
+                "subject": subject,
+                "textContent": text,
+                "htmlContent": f"<p>{escape(text).replace(chr(10), '<br>')}</p>",
+            },
+            timeout=15,
+        )
+    except httpx.HTTPError as error:
+        raise RuntimeError("Brevo could not be reached") from error
+    if not response.is_success:
+        raise RuntimeError(
+            f"Brevo rejected the email ({response.status_code}): {response.text[:300]}"
+        )
+
+
 def send_password_reset_email(email, reset_url):
+    brevo_api_key = os.getenv("BREVO_API_KEY")
     server = os.getenv("MAIL_SERVER")
     username = os.getenv("MAIL_USERNAME")
     password = os.getenv("MAIL_PASSWORD")
     sender = os.getenv("MAIL_DEFAULT_SENDER") or username
-    if not server or not sender:
-        raise RuntimeError("MAIL_SERVER and MAIL_DEFAULT_SENDER must be configured")
+    if not sender or not (brevo_api_key or server):
+        raise RuntimeError(
+            "MAIL_DEFAULT_SENDER and either BREVO_API_KEY or MAIL_SERVER must be configured"
+        )
 
-    message = EmailMessage()
-    message["Subject"] = "Reset your PentadERP password"
-    message["From"] = sender
-    message["To"] = email
-    message.set_content(
+    subject = "Reset your PentadERP password"
+    text = (
         "Use this link to reset your PentadERP password. "
         f"The link expires in one hour:\n\n{reset_url}\n"
     )
+    if brevo_api_key:
+        send_brevo_email(brevo_api_key, sender, email, subject, text)
+        return
+
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = sender
+    message["To"] = email
+    message.set_content(text)
 
     port = int(os.getenv("MAIL_PORT", "587"))
     use_tls = os.getenv("MAIL_USE_TLS", "true").lower() == "true"
@@ -3430,7 +3465,8 @@ def api_forgot_password():
             token = reset_token_serializer.dumps({"user_id": user.id, "email": email})
             reset_url = url_for("reset_password", token=token, _external=True)
             send_password_reset_email(email, reset_url)
-    except (RuntimeError, ValueError, smtplib.SMTPException):
+    except (RuntimeError, ValueError, OSError):
+        # OSError covers SMTP errors and blocked or timed-out mail connections.
         app.logger.exception("Password reset email could not be sent")
         return jsonify(error="Password reset service is unavailable. Please try again later."), 502
     except (AuthError, httpx.HTTPError):
