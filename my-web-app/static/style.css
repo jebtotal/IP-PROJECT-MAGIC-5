@@ -790,6 +790,15 @@ html[data-sidebar-collapsed="true"] .logout-button { width: 2rem; height: 2rem; 
 
 .sales-table-wrap,.sale-details-panel .table-wrap { overflow-x: auto; }
 .sales-table { min-width: 66rem; }
+
+/* Keep the Actions column (Edit, Delete) on screen in tables with many columns. */
+@media screen and (min-width: 768px) {
+  .record-panel .table-wrap { overflow-x: auto; }
+  .sales-table,.record-table[data-record-module="employees"] { min-width: 56rem; }
+  .record-table[data-record-module="employees"] th:nth-child(n),.sales-table th:nth-child(n),.sale-details-panel .management-table th:nth-child(n) { width: auto; }
+  .record-table[data-record-module="employees"] th:last-child,.sales-table th:last-child,.sale-details-panel .management-table th:last-child { width: 9rem; }
+  .record-table[data-record-module="employees"] :is(th:last-child, td[data-label="Actions"]),.sales-table :is(th:last-child, td[data-label="Actions"]) { position: sticky; z-index: 1; right: 0; background: var(--bg-surface); }
+}
 .sale-details-panel { margin-top: 1.25rem; }
 .sale-detail-heading,.sale-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .sale-detail-heading { margin-bottom: 1.25rem; }
