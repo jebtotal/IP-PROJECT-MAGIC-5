@@ -626,11 +626,11 @@ def send_password_reset_email(email, reset_url):
         raise RuntimeError("MAIL_SERVER and MAIL_DEFAULT_SENDER must be configured")
 
     message = EmailMessage()
-    message["Subject"] = "Reset your ERP MAGIC-5 password"
+    message["Subject"] = "Reset your PentadERP password"
     message["From"] = sender
     message["To"] = email
     message.set_content(
-        "Use this link to reset your ERP MAGIC-5 password. "
+        "Use this link to reset your PentadERP password. "
         f"The link expires in one hour:\n\n{reset_url}\n"
     )
 
