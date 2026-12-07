@@ -25,6 +25,7 @@ from postgrest.exceptions import APIError
 from supabase import create_client
 from supabase_auth.errors import AuthError, AuthRetryableError
 from werkzeug.exceptions import HTTPException, InternalServerError
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 load_dotenv()
 
@@ -35,8 +36,27 @@ service_role_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 if not url or not key:
     raise RuntimeError("SUPABASE_URL and SUPABASE_KEY must be set in .env")
 
+
+def configure_hosting(flask_app):
+    """Apply HTTPS settings on Render, which sets RENDER=true for its services."""
+    if os.getenv("RENDER", "").lower() != "true":
+        return
+    if not os.getenv("FLASK_SECRET_KEY"):
+        raise RuntimeError("FLASK_SECRET_KEY must be set on the hosted site")
+    # Render ends HTTPS at its proxy. Trusting its protocol header keeps the
+    # Google callback and password reset links on https://.
+    flask_app.wsgi_app = ProxyFix(
+        flask_app.wsgi_app, x_for=0, x_proto=1, x_host=0, x_port=0, x_prefix=0
+    )
+    flask_app.config.update(
+        SESSION_COOKIE_SECURE=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+    )
+
+
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY") or secrets.token_urlsafe(32)
+configure_hosting(app)
 reset_token_serializer = URLSafeTimedSerializer(app.secret_key)
 MANILA_TIMEZONE = timezone(timedelta(hours=8))
 RESET_TOKEN_MAX_AGE = 3600

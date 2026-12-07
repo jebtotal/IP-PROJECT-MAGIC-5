@@ -1,0 +1,36 @@
+# Render Blueprint for the PentadERP web app.
+# Values marked "sync: false" are secrets: enter them in Render, never here.
+services:
+  - type: web
+    name: pentaderp
+    runtime: python
+    plan: free
+    region: singapore
+    branch: main
+    rootDir: my-web-app
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --threads 8
+    healthCheckPath: /login
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.14.5"
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: MAIL_SERVER
+        sync: false
+      - key: MAIL_PORT
+        value: "587"
+      - key: MAIL_USE_TLS
+        value: "true"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_DEFAULT_SENDER
+        sync: false

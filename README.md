@@ -116,6 +116,25 @@ administrators should review the ordered migration and compatibility notes in
 [the web-app README](./my-web-app/README.md) before applying SQL. Do not apply
 migrations to the shared database without the database administrator's review.
 
+## Deploy to Render
+
+[`render.yaml`](./render.yaml) describes the hosted web app. The database stays
+in Supabase, so the hosted site and local copies share the same data.
+
+1. In Render, choose **New > Blueprint** and select this repository. The
+   repository owner may need to approve Render's access.
+2. Enter the Supabase and `MAIL_*` values when Render asks for them. Render
+   generates `FLASK_SECRET_KEY`. Never commit these values.
+3. After the first deploy, add
+   `https://<your-app>.onrender.com/auth/google/callback` to the Supabase Auth
+   redirect URL allow list. Keep the local URLs.
+4. Check password login, Google sign-in, a regular user's access, reports, and
+   password reset on the hosted site.
+
+Merges to `main` redeploy the site. Free services sleep when idle, so the first
+visit can be slow, and they may block SMTP ports, which would stop password
+reset emails.
+
 ## Tests
 
 From `my-web-app`, run:
